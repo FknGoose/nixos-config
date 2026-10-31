@@ -210,6 +210,23 @@ let
     '';
   };
 
+  # Runs the sync detached from the activation transaction, so a slow first
+  # sync never blocks `nixos-rebuild switch`. `flock -n` drops overlapping runs.
+  mbsync-run = pkgs.writeShellApplication {
+    name = "mbsync-run";
+    runtimeInputs = with pkgs; [
+      coreutils
+      isync
+      util-linux
+    ];
+    text = ''
+      exec 9>"''${XDG_CACHE_HOME:-$HOME/.cache}/mail-sync.lock"
+      flock -n 9 || exit 0
+      ${mail-gen}/bin/mail-gen >/dev/null 2>&1 || true
+      exec ${pkgs.isync}/bin/mbsync --all --quiet --config ${config.xdg.configHome}/isyncrc
+    '';
+  };
+
   # Refresh the generated config before opening the client.
   aerc-wrapped = pkgs.writeShellScriptBin "aerc" ''
     ${mail-gen}/bin/mail-gen >/dev/null 2>&1 || true
@@ -230,11 +247,24 @@ in
     pkgs.jq
   ];
 
-  services.mbsync = {
-    enable = true;
-    frequency = "*:0/15";
-    verbose = false;
-    configFile = "${config.xdg.configHome}/isyncrc";
-    preExec = "${mail-gen}/bin/mail-gen";
+  # `Type=oneshot` with the work backgrounded means the start job completes
+  # immediately: sd-switch stops waiting for the sync before `switch` returns.
+  systemd.user.services.mbsync = {
+    Unit.Description = "mbsync mailbox synchronization";
+    Service = {
+      Type = "oneshot";
+      ExecStart = "${pkgs.bash}/bin/bash -c 'exec ${mbsync-run}/bin/mbsync-run >/dev/null 2>&1 &'";
+      Nice = 10;
+      IOSchedulingClass = "idle";
+    };
+  };
+
+  systemd.user.timers.mbsync = {
+    Unit.Description = "mbsync mailbox synchronization";
+    Timer = {
+      OnCalendar = "*:0/15";
+      Unit = "mbsync.service";
+    };
+    Install.WantedBy = [ "timers.target" ];
   };
 }
