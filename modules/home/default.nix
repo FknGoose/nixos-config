@@ -52,6 +52,7 @@ in
     ./styling.nix
     ./desktop
     ./apps/terminal.nix
+    ./apps/mail.nix
     ./apps/nixvim.nix
     ./apps/sandboxes.nix
     ./apps/mime.nix
