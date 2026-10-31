@@ -88,6 +88,40 @@ pinentry_get() {
   ' <<<"$out" | sed -e 's/%0A/\n/g; s/%0D/\r/g; s/%25/%/g'
 }
 
+wifi_profile_exists() {
+  lc nmcli -t -f NAME connection show | grep -xF -- "$1" >/dev/null
+}
+
+wifi_profile_priority() {
+  lc nmcli -g connection.autoconnect-priority connection show id "$1" 2>/dev/null || printf '0'
+}
+
+# GKeyFile escaping: only the backslash and control characters need it, interior
+# spaces are literal.
+wifi_keyfile_escape() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\t'/\\t}
+  printf '%s' "$s"
+}
+
+# Build a complete profile instead of letting `nmcli device wifi connect` create a
+# half-configured one without the secret. The PSK never reaches argv or the
+# environment: it lives only in this 0600 file until NetworkManager reads it.
+wifi_write_keyfile() {
+  local ssid psk out
+  ssid=$(wifi_keyfile_escape "$1")
+  psk=$(wifi_keyfile_escape "$2")
+  out=$3
+  {
+    printf '[connection]\nid=%s\ntype=wifi\nautoconnect=true\n\n' "$ssid"
+    printf '[wifi]\nmode=infrastructure\nssid=%s\n\n' "$ssid"
+    printf '[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n' "$psk"
+    printf '[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n'
+  } >"$out"
+}
+
 wifi_connect() {
   local ssid=$1 security=$2
   local open=no
@@ -98,46 +132,92 @@ wifi_connect() {
     return 0
   fi
 
-
-  # A stored profile is enough for open networks and for networks whose secret
-  # NetworkManager already saved.
-  if lc nmcli -t -f NAME connection show | grep -xF -- "$ssid" >/dev/null; then
-    if quiet nmcli connection up id "$ssid"; then
-      finish "Wi-Fi" "Connected to $ssid"
-    fi
-  fi
-
   if [ "$open" = yes ]; then
-    if try nmcli device wifi connect "$ssid" >/dev/null; then
+    if wifi_profile_exists "$ssid"; then
+      if quiet lc nmcli connection up id "$ssid"; then
+        finish "Wi-Fi" "Connected to $ssid"
+      fi
+      # Stale profile for an open network: replace it instead of adding a twin.
+      quiet lc nmcli connection delete id "$ssid" || :
+    fi
+    if quiet lc nmcli connection add type wifi con-name "$ssid" ssid "$ssid" &&
+      quiet lc nmcli connection up id "$ssid"; then
       finish "Wi-Fi" "Connected to $ssid"
     fi
+    notify "Wi-Fi" "Could not connect to $ssid"
     return 0
   fi
 
-  # No usable profile: let NetworkManager create one (it derives the security settings
-  # from the AP), then activate it with the secret supplied out of band.
-  quiet nmcli device wifi connect "$ssid" || :
-
-  local passfile pass out
-  passfile=$(mktemp -p /dev/shm sysmenu-wifi.XXXXXX) || return 0
-  chmod 600 "$passfile"
+  local pass passfile keyfile out
   pass=$(pinentry_get "Password for $ssid:") || pass=""
   if [ -z "$pass" ]; then
-    rm -f "$passfile"
     return 0
   fi
+
+  passfile=$(mktemp -p /dev/shm sysmenu-wifi.XXXXXX) || return 0
+  chmod 600 "$passfile"
   printf '802-11-wireless-security.psk:%s\n' "$pass" >"$passfile"
+
+  # An existing profile may already hold the right secret; hand NetworkManager
+  # this one and let it activate. No blind pre-connect, so no activation race.
+  if wifi_profile_exists "$ssid"; then
+    if out=$(lc nmcli connection up id "$ssid" passwd-file "$passfile" 2>&1); then
+      rm -f "$passfile"
+      unset pass
+      finish "Wi-Fi" "Connected to $ssid"
+    fi
+    # The old profile is unusable (wrong or agent-owned secret). Drop it so the
+    # keyfile below can create a clean one that keeps the password.
+    quiet lc nmcli connection delete id "$ssid" || :
+  fi
+
+  keyfile=$(mktemp -p /dev/shm sysmenu-wifi.XXXXXX) || {
+    rm -f "$passfile"
+    return 0
+  }
+  chmod 600 "$keyfile"
+  wifi_write_keyfile "$ssid" "$pass" "$keyfile"
+  rm -f "$passfile"
   unset pass
 
-  if out=$(nmcli connection up id "$ssid" passwd-file "$passfile" 2>&1); then
-    rm -f "$passfile"
+  if out=$(lc nmcli connection load "$keyfile" 2>&1) &&
+    out=$(lc nmcli connection up id "$ssid" 2>&1); then
+    rm -f "$keyfile"
     finish "Wi-Fi" "Connected to $ssid"
   fi
-  rm -f "$passfile"
-  # A failed attempt still leaves a profile behind, and NetworkManager would silently
-  # reuse it next time instead of asking for the password again.
-  quiet nmcli connection delete id "$ssid" || :
+  rm -f "$keyfile"
   notify "Wi-Fi" "$(tail -n 3 <<<"$out")"
+}
+
+wifi_priority_menu() {
+  local -a entries=()
+  local type name prio choice input
+  while IFS=: read -r type name; do
+    if [ "$type" = "802-11-wireless" ] && [ -n "$name" ]; then
+      name=${name//\\:/:}
+      prio=$(wifi_profile_priority "$name")
+      entries+=("prio:$name" "$prio   $name")
+    fi
+  done < <(lc nmcli -t -f TYPE,NAME connection show)
+
+  if [ "${#entries[@]}" -eq 0 ]; then
+    notify "Wi-Fi" "No saved networks yet"
+    return 0
+  fi
+
+  choice=$(menu "Wi-Fi priority" "${entries[@]}") || return 0
+  name=${choice#prio:}
+  prio=$(wifi_profile_priority "$name")
+  input=$(ask "Priority for $name (higher wins)" "$prio") || return 0
+  if ! [[ $input =~ ^-?[0-9]+$ ]]; then
+    notify "Wi-Fi" "Priority must be an integer"
+    return 0
+  fi
+  if quiet lc nmcli connection modify id "$name" connection.autoconnect-priority "$input"; then
+    notify "Wi-Fi" "$name priority: $input"
+  else
+    notify "Wi-Fi" "Could not set priority for $name"
+  fi
 }
 
 
@@ -151,7 +231,7 @@ wifi_menu() {
       continue
     fi
 
-    local -A signal=() security=() inuse=()
+    local -A signal=() security=() inuse=() priority=()
     local use sig sec ssid
     # SSID is the last field: it may contain ':' (escaped as '\:'), so it takes the rest.
     while IFS=: read -r use sig sec ssid; do
@@ -167,14 +247,29 @@ wifi_menu() {
     done < <(lc nmcli -t -f IN-USE,SIGNAL,SECURITY,SSID device wifi list --rescan "$rescan" 2>/dev/null)
     rescan=no
 
+    # Saved Wi-Fi profiles only: autoconnect priority is meaningless for networks
+    # we have never connected to.
+    local ptype pname pprio
+    while IFS=: read -r ptype pname; do
+      [ "$ptype" = "802-11-wireless" ] || continue
+      pname=${pname//\\:/:}
+      pprio=$(wifi_profile_priority "$pname")
+      priority[$pname]=$pprio
+    done < <(lc nmcli -t -f TYPE,NAME connection show)
+
     local -a entries=()
-    local name
+    local name label
     while IFS=$TAB read -r _ name; do
-      entries+=("net:$name" "$(dot "${inuse[$name]:-0}") $name   ${signal[$name]}%   ${security[$name]:-open}")
+      label="$(dot "${inuse[$name]:-0}") $name   ${signal[$name]}%   ${security[$name]:-open}"
+      if [ -n "${priority[$name]:-}" ]; then
+        label+="   prio ${priority[$name]}"
+      fi
+      entries+=("net:$name" "$label")
     done < <(for name in "${!signal[@]}"; do printf '%s\t%s\n' "${signal[$name]}" "$name"; done |
       sort -t "$TAB" -k1,1nr)
     entries+=(
       rescan "Rescan"
+      priority "Saved network priority"
       wifitui "Open Wi-Fi manager (wifitui)"
       nmtui "Open text UI (nmtui)"
       off "Turn Wi-Fi off"
@@ -182,6 +277,7 @@ wifi_menu() {
     choice=$(menu "Wi-Fi" "${entries[@]}") || return 0
     case $choice in
       rescan) rescan=yes ;;
+      priority) wifi_priority_menu ;;
       off) try nmcli radio wifi off >/dev/null || : ;; 
       wifitui) run_in_term wifitui; finish ;;
       nmtui) run_in_term nmtui; finish ;;
@@ -516,12 +612,119 @@ display_menu() {
 
 # ───────────────────────────────────── Removable drives ──
 
+# /proc/diskstats field 10 is "sectors written" for the whole disk, which is what
+# lets us estimate how fast a stuck flush is progressing.
+drives_disk() {
+  local disk
+  disk=$(lsblk -no PKNAME "$1" 2>/dev/null | head -n1)
+  printf '%s' "${disk:-${1#/dev/}}"
+}
+
+drives_sectors_written() {
+  awk -v disk="$1" '$3 == disk { print $10; done = 1 } END { if (!done) print 0 }' /proc/diskstats
+}
+
+drives_dirty_kb() {
+  awk '/^Dirty:/ { print $2 }' /proc/meminfo
+}
+
+# First few holders of the mountpoint, without the fuser header.
+drives_holders() {
+  fuser -vm "$1" 2>/dev/null | sed -n '2,4p' | sed 's/^[[:space:]]*//' | cut -c1-58
+}
+
+drives_progress() {
+  notify-send -a sysmenu -r 4242 -t 2000 \
+    -h int:value:"$1" -h string:x-canonical-private-synchronous:sysmenu-drives \
+    -- "Unmounting" "$2" 2>/dev/null || :
+}
+
+# Unmount, then power the drive off so it can be pulled out immediately.
+drives_eject() {
+  local dev=$1 msg=$2 disk out
+  disk=$(lsblk -no PKNAME "$dev" 2>/dev/null | head -n1)
+  if [ -n "$disk" ] && out=$(lc udisksctl power-off -b "/dev/$disk" 2>&1); then
+    finish "Drives" "$msg
+Drive powered off — safe to remove"
+  fi
+  finish "Drives" "$msg"
+}
+
+drives_unmount() {
+  local dev=$1 mnt=$2
+  mnt=${mnt%/}
+  local out
+
+  if [ -z "$mnt" ]; then
+    notify "Drives" "Not mounted"
+    return 0
+  fi
+
+  # Flush this filesystem first; a bare unmount races with dirty page cache and
+  # reports "device is busy" for no reason.
+  notify "Drives" "Flushing writes before unmount…"
+  sync -f "$mnt" 2>/dev/null || sync
+  if out=$(lc udisksctl unmount -b "$dev" 2>&1); then
+    drives_eject "$dev" "$out"
+  fi
+
+  local disk initial_dirty sectors dirty rate eta pct holders msg
+  disk=$(drives_disk "$dev")
+  initial_dirty=$(drives_dirty_kb)
+  (( initial_dirty > 0 )) || initial_dirty=1
+  sectors=$(drives_sectors_written "$disk")
+
+  # Writes are still in flight (a copy, a browser download, a sync client). Show
+  # what is left and who holds it instead of only "busy", and retry every second.
+  for _ in $(seq 1 15); do
+    sleep 1
+    local now
+    now=$(drives_sectors_written "$disk")
+    rate=$(( (now - sectors) * 512 / 1024 ))
+    sectors=$now
+    dirty=$(drives_dirty_kb)
+    holders=$(drives_holders "$mnt")
+
+    pct=$(( 100 - dirty * 100 / initial_dirty ))
+    (( pct < 0 )) && pct=0
+    (( pct > 99 )) && pct=99
+
+    if (( rate > 0 && dirty > 0 )); then
+      eta=$(( dirty / rate ))
+      msg="$(( dirty / 1024 )) MiB to flush, ~${eta}s left"
+    elif (( dirty > 0 )); then
+      msg="$(( dirty / 1024 )) MiB pending"
+    else
+      msg="Flushing metadata"
+    fi
+    [ -n "$holders" ] && msg="$msg
+$holders"
+    drives_progress "$pct" "$msg"
+
+    if out=$(lc udisksctl unmount -b "$dev" 2>&1); then
+      drives_eject "$dev" "$out"
+    fi
+  done
+
+  local choice
+  choice=$(menu "Drives: still busy" force "Force (lazy) unmount" cancel "Cancel") || return 0
+  case $choice in
+    force)
+      if out=$(lc udisksctl unmount -b "$dev" --force 2>&1); then
+        drives_eject "$dev" "$out"
+      fi
+      ;;
+  esac
+}
+
 disks_menu() {
   local -a entries=()
-  local path size label mounted
+  local -A mountpoint=()
+  local path size label mounted mnt
   # Partitions don't report TRAN/RM themselves, so inherit them from the parent disk;
   # otherwise USB hard drives (RM=0) never show up.
-  while IFS=$TAB read -r path size label mounted; do
+  while IFS=$TAB read -r path size label mounted mnt; do
+    mountpoint[$path]=$mnt
     if [ "$mounted" = 1 ]; then
       entries+=("unmount:$path" "Unmount   $path   $size   $label")
     else
@@ -536,7 +739,8 @@ disks_menu() {
       | select(.fstype | IN("crypto_LUKS", "swap", "LVM2_member") | not)
       | select($tran == "usb" or $rm)
       | [ .path, .size, (.label // .fstype),
-          (if ((.mountpoints // []) | map(select(. != null)) | length) > 0 then 1 else 0 end) ]
+          (if ((.mountpoints // []) | map(select(. != null)) | length) > 0 then 1 else 0 end),
+          ((.mountpoints // []) | map(select(. != null)) | first // "") ]
       | @tsv')
 
   if [ "${#entries[@]}" -eq 0 ]; then
@@ -548,7 +752,7 @@ disks_menu() {
   choice=$(menu "Drives" "${entries[@]}") || return 0
   case $choice in
     mount:*) if msg=$(try udisksctl mount -b "${choice#mount:}"); then finish "Drives" "$msg"; fi ;;
-    unmount:*) if msg=$(try udisksctl unmount -b "${choice#unmount:}"); then finish "Drives" "$msg"; fi ;;
+    unmount:*) drives_unmount "${choice#unmount:}" "${mountpoint[${choice#unmount:}]:-}" ;;
   esac
 }
 

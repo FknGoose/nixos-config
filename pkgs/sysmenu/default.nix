@@ -9,6 +9,7 @@
   libnotify,
   libqalculate,
   pinentry-gnome3,
+  psmisc,
   util-linux,
   wl-clipboard,
 }:
@@ -30,6 +31,7 @@ writeShellApplication {
     libnotify
     libqalculate
     pinentry-gnome3
+    psmisc
     util-linux
     wl-clipboard
   ];
