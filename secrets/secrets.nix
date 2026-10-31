@@ -5,4 +5,5 @@ in
   "rdp-pass.age".publicKeys = [ fkngoose ];
   "mail.json.age".publicKeys = [ fkngoose ];
   "mihomo.yaml.age".publicKeys = [ fkngoose ];
+  "openrouter-api-key.age".publicKeys = [ fkngoose ];
 }

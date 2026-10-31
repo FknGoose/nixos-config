@@ -73,6 +73,14 @@ in
       };
     };
 
+    opencode = {
+      enable = true;
+      package = inputs.opencode.packages.${pkgs.stdenv.hostPlatform.system}.opencode;
+      mutableSettings = false;
+      settings.providers.openrouter.settings.apiKey =
+        "{file:${config.age.secrets.openrouter-api-key.path}}";
+    };
+
     yazi = {
       enable = true;
       enableZshIntegration = true;
@@ -109,5 +117,11 @@ in
         ];
       };
     };
+  };
+
+  age.secrets.openrouter-api-key = {
+    file = ../../../secrets/openrouter-api-key.age;
+    mode = "600";
+    path = "${config.home.homeDirectory}/.local/share/agenix/openrouter-api-key";
   };
 }

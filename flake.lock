@@ -401,6 +401,26 @@
         "type": "github"
       }
     },
+    "opencode": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1793441389,
+        "narHash": "sha256-pNcBGrz7gsWgp68pHenTeknj+D7jQ4DHXqP5jm8bO/o=",
+        "owner": "anomalyco",
+        "repo": "opencode",
+        "rev": "bf544cd419c5f17535c0d5af929f7ecd41188320",
+        "type": "github"
+      },
+      "original": {
+        "owner": "anomalyco",
+        "repo": "opencode",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
         "agenix": "agenix",
@@ -409,6 +429,7 @@
         "nixpak": "nixpak",
         "nixpkgs": "nixpkgs_2",
         "nixvim": "nixvim",
+        "opencode": "opencode",
         "stylix": "stylix",
         "yukigram": "yukigram",
         "zen-browser": "zen-browser"
