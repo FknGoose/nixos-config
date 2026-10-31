@@ -22,6 +22,8 @@ let
     fi
   '';
 
+  mcp-nixos = inputs.mcp-nixos.packages.${pkgs.stdenv.hostPlatform.system}.default;
+
 in
 {
   home = {
@@ -77,8 +79,14 @@ in
       enable = true;
       package = inputs.opencode.packages.${pkgs.stdenv.hostPlatform.system}.opencode;
       mutableSettings = false;
-      settings.providers.openrouter.settings.apiKey =
-        "{file:${config.age.secrets.openrouter-api-key.path}}";
+      settings = {
+        providers.openrouter.settings.apiKey =
+          "{file:${config.age.secrets.openrouter-api-key.path}}";
+        mcp.servers.nixos = {
+          type = "local";
+          command = [ "${mcp-nixos}/bin/mcp-nixos" ];
+        };
+      };
     };
 
     yazi = {

@@ -16,6 +16,9 @@
       url = "github:anomalyco/opencode";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # No `follows`: mcp-nixos needs fastmcp 4, while our nixpkgs ships an
+    # incompatible fastmcp 3 / mcp 2 pair.
+    mcp-nixos.url = "github:utensils/mcp-nixos";
     zen-browser.url = "github:0xc000022070/zen-browser-flake";
     nixpak = {
       url = "github:nixpak/nixpak";
