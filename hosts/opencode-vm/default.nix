@@ -7,6 +7,9 @@ let
   port = 13421;
 
   opencodeConfig = {
+    # Describes the VM to the agent. Appended after the built-in system
+    # prompt, so it does not replace any of OpenCode's own guidance.
+    instructions = [ "/etc/opencode/AGENTS.md" ];
     # The real key lives only in the host-side proxy. This is a dummy value;
     # the proxy replaces the Authorization header before calling OpenRouter.
     providers.openrouter.settings = {
@@ -174,6 +177,54 @@ in
   ];
 
   environment.etc."opencode/opencode.json".text = builtins.toJSON opencodeConfig;
+
+  # Machine facts for the agent. Generated here so the file is immutable and
+  # lives in the store instead of the tmpfs home directory. Referenced from
+  # opencodeConfig.instructions above.
+  environment.etc."opencode/AGENTS.md".text = ''
+    # Environment
+
+    You run inside a QEMU microVM, not on the user's host. The facts below are
+    fixed by the machine configuration; do not try to change them.
+
+    ## Resources
+
+    - 4 vCPU, 4096 MiB RAM.
+    - The root filesystem and the nix writable store are tmpfs. Anything
+      written outside the paths listed under "Persistence" is lost when the
+      VM restarts.
+
+    ## Persistence
+
+    - `/home/fkngoose/.local/share/opencode` is a 2 GiB ext4 volume mounted
+      from the host. Sessions, logs and shell snapshots survive restarts.
+    - `/home/fkngoose/nixos-config` is a writable 9p share of the host's
+      `~/Opencode/vm-work`. Edits land on the host immediately.
+    - `/out` is a writable 9p share of the host's `~/Opencode/vm-out`. Write
+      deliverable patches and artifacts here.
+    - `/src/nixos-config` is a read-only view of the host's real repository.
+      Writes fail with EROFS; use it as the source of truth.
+
+    ## Network
+
+    - Public internet is reachable. The LAN, the host loopback and private
+      ranges (10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, 100.64/10) are
+      dropped by iptables.
+    - Allowed exceptions: the OpenRouter proxy at 10.0.2.2:18080 and DNS at
+      10.0.2.3.
+
+    ## Privileges
+
+    - Running as uid 1000 with no capabilities; you cannot modify iptables.
+    - There are no SSH keys, API keys or Git credentials here, so `git push`
+      cannot work. Deliver changes as patches instead.
+    - Never print the contents of `/run/credentials/` or of any file inside it.
+
+    ## Getting current sources
+
+    - The work copy can lag behind the host. Before relying on file contents,
+      compare against `/src/nixos-config` and sync from it when they differ.
+  '';
 
   systemd.tmpfiles.rules = [
     "d /home/fkngoose/.config 0755 fkngoose users -"
