@@ -1,4 +1,10 @@
-{ config, lib, pkgs, inputs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  inputs,
+  ...
+}:
 let
 
   yazi-chooser = pkgs.writeShellScriptBin "yazi-chooser" ''
@@ -21,8 +27,6 @@ let
       exec $termcmd $cmd "$path" --chooser-file="$out"
     fi
   '';
-
-  mcp-nixos = inputs.mcp-nixos.packages.${pkgs.stdenv.hostPlatform.system}.default;
 
 in
 {
@@ -50,10 +54,11 @@ in
         size = 50000;
         share = true;
       };
+      shellAliases.opencode = "opencode-ui";
       initContent = ''
-    zstyle ':completion:*' menu select
-    PROMPT='[%n@%m:%F{blue}%~%f]
-%(?.%F{green}.%F{red})%(#.#.$)%f '
+            zstyle ':completion:*' menu select
+            PROMPT='[%n@%m:%F{blue}%~%f]
+        %(?.%F{green}.%F{red})%(#.#.$)%f '
       '';
     };
     kitty = {
@@ -72,20 +77,6 @@ in
         "ctrl+shift+n" = "no_op";
         "ctrl+shift+]" = "no_op";
         "ctrl+shift+[" = "no_op";
-      };
-    };
-
-    opencode = {
-      enable = true;
-      package = inputs.opencode.packages.${pkgs.stdenv.hostPlatform.system}.opencode;
-      mutableSettings = false;
-      settings = {
-        providers.openrouter.settings.apiKey =
-          "{file:${config.age.secrets.openrouter-api-key.path}}";
-        mcp.servers.nixos = {
-          type = "local";
-          command = [ "${mcp-nixos}/bin/mcp-nixos" ];
-        };
       };
     };
 
@@ -125,11 +116,5 @@ in
         ];
       };
     };
-  };
-
-  age.secrets.openrouter-api-key = {
-    file = ../../../secrets/openrouter-api-key.age;
-    mode = "600";
-    path = "${config.home.homeDirectory}/.local/share/agenix/openrouter-api-key";
   };
 }

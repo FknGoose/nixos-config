@@ -1,9 +1,7 @@
 {
-config,
-pkgs,
-lib,
-inputs,
-...
+  pkgs,
+  inputs,
+  ...
 }:
 
 let
@@ -75,8 +73,9 @@ let
         };
       };
     })).packages.nixpak;
-in 
-  {
+
+in
+{
   home.packages = [
     yukigram-sandbox
     zen-sandbox.config.env

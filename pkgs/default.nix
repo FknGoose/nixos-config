@@ -4,4 +4,3 @@
   sysmenu = pkgs.callPackage ./sysmenu { };
   tray-host = pkgs.callPackage ./tray-host { };
 }
-

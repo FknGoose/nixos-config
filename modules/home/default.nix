@@ -1,11 +1,11 @@
 {
-config,
-pkgs,
-lib,
-inputs,
-...
+  config,
+  pkgs,
+  lib,
+  inputs,
+  ...
 }:
-let 
+let
 
   rdp-connect = pkgs.writeShellScriptBin "rdp-connect" ''
         set -e
@@ -46,7 +46,7 @@ let
   '';
 
 in
-  {
+{
   imports = [
     inputs.agenix.homeManagerModules.default
     ./styling.nix
@@ -54,6 +54,7 @@ in
     ./apps/terminal.nix
     ./apps/mail.nix
     ./apps/nixvim.nix
+    ./apps/opencode
     ./apps/sandboxes.nix
     ./apps/mime.nix
   ];
@@ -67,24 +68,28 @@ in
       time = "en_IE.UTF-8";
     };
     packages = [
-      rdp-connect 
+      rdp-connect
       (pkgs.symlinkJoin {
         name = "onlyoffice-desktopeditors-wrapped";
         paths = [ pkgs.onlyoffice-desktopeditors ];
         nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
         postBuild = ''
-      wrapProgram $out/bin/onlyoffice-desktopeditors \
-        --add-flags "--xdg-desktop-portal=default"
+          wrapProgram $out/bin/onlyoffice-desktopeditors \
+            --add-flags "--xdg-desktop-portal=default"
         '';
-      })    
+      })
       pkgs.nixfmt
-      pkgs.freerdp 
+      pkgs.freerdp
       (pkgs.tauon.overrideAttrs (oldAttrs: {
-        makeWrapperArgs = oldAttrs.makeWrapperArgs
-          ++ [ "--prefix" "PYTHONPATH" ":" "${placeholder "out"}/share/tauon" ];
+        makeWrapperArgs = oldAttrs.makeWrapperArgs ++ [
+          "--prefix"
+          "PYTHONPATH"
+          ":"
+          "${placeholder "out"}/share/tauon"
+        ];
 
         preFixup = ''
-    makeWrapperArgs+=(--set GI_TYPELIB_PATH "$GI_TYPELIB_PATH")
+          makeWrapperArgs+=(--set GI_TYPELIB_PATH "$GI_TYPELIB_PATH")
         '';
       })) # NixOS/nixpkgs#577587
     ];

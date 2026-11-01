@@ -19,6 +19,10 @@
     # No `follows`: mcp-nixos needs fastmcp 4, while our nixpkgs ships an
     # incompatible fastmcp 3 / mcp 2 pair.
     mcp-nixos.url = "github:utensils/mcp-nixos";
+    microvm = {
+      url = "github:astro/microvm.nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     zen-browser.url = "github:0xc000022070/zen-browser-flake";
     nixpak = {
       url = "github:nixpak/nixpak";
@@ -45,9 +49,20 @@
     }:
     {
       formatter.x86_64-linux = nixpkgs.legacyPackages.x86_64-linux.nixfmt-tree; 
-      packages.x86_64-linux = import ./pkgs { pkgs = nixpkgs.legacyPackages.x86_64-linux; };
-      nixosConfigurations.nixos-x390 = nixpkgs.lib.nixosSystem {
+      packages.x86_64-linux = (import ./pkgs { pkgs = nixpkgs.legacyPackages.x86_64-linux; }) // {
+        opencode-vm = nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/opencode-vm {
+          runner = self.nixosConfigurations.opencode-vm.config.microvm.declaredRunner;
+        };
+      };
+      nixosConfigurations.opencode-vm = nixpkgs.lib.nixosSystem {
         specialArgs = { inherit inputs; };
+        modules = [
+          inputs.microvm.nixosModules.microvm
+          ./hosts/opencode-vm
+        ];
+      };
+      nixosConfigurations.nixos-x390 = nixpkgs.lib.nixosSystem {
+        specialArgs = { inherit inputs self; };
         modules = [
           ./hosts/nixos-x390
           nixos-hardware.nixosModules.lenovo-thinkpad-x390
@@ -59,7 +74,7 @@
               overwriteBackup = true;
               useGlobalPkgs = true;
               useUserPackages = true;
-              extraSpecialArgs = { inherit inputs; };
+              extraSpecialArgs = { inherit inputs self; };
               users.fkngoose = ./modules/home;
             };
           }

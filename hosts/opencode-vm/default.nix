@@ -1,0 +1,236 @@
+{ config, lib, pkgs, inputs, ... }:
+
+let
+  system = pkgs.stdenv.hostPlatform.system;
+  opencodePackage = inputs.opencode.packages.${system}.opencode;
+  mcp-nixos = inputs.mcp-nixos.packages.${system}.default;
+  port = 13421;
+
+  opencodeConfig = {
+    # The real key lives only in the host-side proxy. This is a dummy value;
+    # the proxy replaces the Authorization header before calling OpenRouter.
+    providers.openrouter.settings = {
+      apiKey = "proxy";
+      baseURL = "http://10.0.2.2:18080/api/v1";
+    };
+    # The VM is the security boundary. Inside it the agent may use any tool.
+    permissions = [
+      {
+        action = "*";
+        resource = "*";
+        effect = "allow";
+      }
+    ];
+    mcp.servers.nixos = {
+      type = "local";
+      command = [ "${mcp-nixos}/bin/mcp-nixos" ];
+    };
+  };
+in
+{
+  system.stateVersion = "25.11";
+  nixpkgs.hostPlatform = "x86_64-linux";
+  nixpkgs.config.allowUnfree = true;
+  networking.hostName = "opencode-vm";
+
+  nix.settings = {
+    experimental-features = [
+      "nix-command"
+      "flakes"
+    ];
+    # Required by microvm's writable-store overlay.
+    auto-optimise-store = false;
+  };
+
+  microvm = {
+    hypervisor = "qemu";
+    mem = 4096;
+    vcpu = 4;
+    socket = "/run/user/1000/opencode-vm.sock";
+
+    interfaces = [
+      {
+        type = "user";
+        id = "net0";
+        mac = "02:00:00:00:00:01";
+      }
+    ];
+
+    forwardPorts = [
+      {
+        from = "host";
+        host.address = "127.0.0.1";
+        host.port = port;
+        guest.port = port;
+      }
+    ];
+
+    # The real repository is read-only reference. The agent works on a copy
+    # exported from the host at /home/fkngoose/Opencode/vm-work, mounted at
+    # the same absolute path as on the host so TUI project paths match.
+    shares = [
+      {
+        tag = "src";
+        source = "/home/fkngoose/nixos-config";
+        mountPoint = "/src/nixos-config";
+        proto = "9p";
+        readOnly = true;
+      }
+      {
+        tag = "work";
+        source = "/home/fkngoose/Opencode/vm-work";
+        mountPoint = "/home/fkngoose/nixos-config";
+        proto = "9p";
+        readOnly = false;
+      }
+      {
+        tag = "out";
+        source = "/home/fkngoose/Opencode/vm-out";
+        mountPoint = "/out";
+        proto = "9p";
+        readOnly = false;
+      }
+    ];
+
+    writableStoreOverlay = "/nix/.rw-store";
+
+    # Sessions and tool output survive VM restarts. The image lives on the
+    # host and is attached as a normal ext4 block device, so SQLite/WAL works.
+    volumes = [
+      {
+        image = "/home/fkngoose/Opencode/vm-state/opencode-data.img";
+        mountPoint = "/home/fkngoose/.local/share/opencode";
+        size = 2048;
+        fsType = "ext4";
+        autoCreate = true;
+      }
+    ];
+
+    # The password file is read by the host at VM launch time and handed to
+    # systemd via fw_cfg, so it never ends up in the Nix store.
+    extraArgsScript = toString (pkgs.writeShellScript "opencode-vm-credentials" ''
+      printf '%s\n' "-fw_cfg name=opt/io.systemd.credentials/OPENCODE_SERVER_PASSWORD,file=/home/fkngoose/.local/state/opencode/vm-password"
+    '');
+  };
+
+  fileSystems."/nix/.rw-store" = {
+    device = "tmpfs";
+    fsType = "tmpfs";
+    options = [
+      "size=4096M"
+      "mode=0755"
+    ];
+    neededForBoot = true;
+  };
+
+  networking = {
+    useDHCP = true;
+    enableIPv6 = false;
+    firewall = {
+      allowedTCPPorts = [ port ];
+
+      # The agent is unprivileged (uid 1000, no caps), so it cannot flush
+      # these rules. Internet stays available, but the host's loopback/LAN
+      # is only reachable through the OpenRouter proxy.
+      extraCommands = ''
+        iptables -N OPENCODE_EGRESS 2>/dev/null || true
+        iptables -F OPENCODE_EGRESS
+        iptables -A OPENCODE_EGRESS -o lo -j RETURN
+        iptables -A OPENCODE_EGRESS -d 10.0.2.2 -p tcp --dport 18080 -j RETURN
+        iptables -A OPENCODE_EGRESS -d 10.0.2.3 -p udp --dport 53 -j RETURN
+        iptables -A OPENCODE_EGRESS -d 10.0.2.3 -p tcp --dport 53 -j RETURN
+        iptables -A OPENCODE_EGRESS -d 10.0.2.2 -p udp --dport 67:68 -j RETURN
+        iptables -A OPENCODE_EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+        iptables -A OPENCODE_EGRESS -d 10.0.0.0/8 -j DROP
+        iptables -A OPENCODE_EGRESS -d 172.16.0.0/12 -j DROP
+        iptables -A OPENCODE_EGRESS -d 192.168.0.0/16 -j DROP
+        iptables -A OPENCODE_EGRESS -d 127.0.0.0/8 -j DROP
+        iptables -A OPENCODE_EGRESS -d 169.254.0.0/16 -j DROP
+        iptables -A OPENCODE_EGRESS -d 100.64.0.0/10 -j DROP
+        iptables -A OPENCODE_EGRESS -d 224.0.0.0/4 -j DROP
+        iptables -A OPENCODE_EGRESS -d 240.0.0.0/4 -j DROP
+        iptables -A OPENCODE_EGRESS -j RETURN
+        iptables -C OUTPUT -j OPENCODE_EGRESS 2>/dev/null || iptables -I OUTPUT 1 -j OPENCODE_EGRESS
+      '';
+    };
+  };
+
+  users.users.fkngoose = {
+    isNormalUser = true;
+    uid = 1000;
+    home = "/home/fkngoose";
+    createHome = true;
+    shell = pkgs.bash;
+  };
+
+  environment.systemPackages = [
+    opencodePackage
+    mcp-nixos
+    pkgs.git
+    pkgs.ripgrep
+    pkgs.curl
+    pkgs.jq
+    pkgs.openssh
+  ];
+
+  environment.etc."opencode/opencode.json".text = builtins.toJSON opencodeConfig;
+
+  systemd.tmpfiles.rules = [
+    "d /home/fkngoose/.config 0755 fkngoose users -"
+    "d /home/fkngoose/.config/opencode 0755 fkngoose users -"
+    "d /home/fkngoose/.local 0755 fkngoose users -"
+    "d /home/fkngoose/.local/share 0755 fkngoose users -"
+    "d /home/fkngoose/.local/state 0755 fkngoose users -"
+    "d /home/fkngoose/.local/state/opencode 0755 fkngoose users -"
+    "d /home/fkngoose/.cache 0755 fkngoose users -"
+    "d /home/fkngoose/.cache/opencode 0755 fkngoose users -"
+    "d /src 0755 root root -"
+  ];
+
+  # The volume mounts with a root-owned root directory. Hand it to the
+  # unprivileged user before the server starts.
+  systemd.services.opencode-state = {
+    description = "Prepare persistent OpenCode data";
+    wantedBy = [ "opencode.service" ];
+    before = [ "opencode.service" ];
+    unitConfig.RequiresMountsFor = [ "/home/fkngoose/.local/share/opencode" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    script = ''
+      ${pkgs.coreutils}/bin/install -d -o fkngoose -g users -m 700 \
+        /home/fkngoose/.local/share/opencode
+    '';
+  };
+
+  systemd.services.opencode = {
+    description = "OpenCode server";
+    wantedBy = [ "multi-user.target" ];
+    after = [
+      "local-fs.target"
+      "network.target"
+    ];
+    serviceConfig = {
+      User = "fkngoose";
+      WorkingDirectory = "/home/fkngoose/nixos-config";
+      LoadCredential = "OPENCODE_SERVER_PASSWORD";
+      ExecStart = "${pkgs.writeShellScript "opencode-serve" ''
+        set -euo pipefail
+        export OPENCODE_SERVER_PASSWORD="$(${pkgs.coreutils}/bin/cat "$CREDENTIALS_DIRECTORY/OPENCODE_SERVER_PASSWORD")"
+        exec ${opencodePackage}/bin/opencode serve --hostname 0.0.0.0 --port ${toString port}
+      ''}";
+      Restart = "always";
+      RestartSec = 2;
+      KillMode = "control-group";
+    };
+    environment = {
+      HOME = "/home/fkngoose";
+      PATH = lib.mkForce "/run/current-system/sw/bin";
+      XDG_CONFIG_HOME = "/home/fkngoose/.config";
+      XDG_DATA_HOME = "/home/fkngoose/.local/share";
+      XDG_STATE_HOME = "/home/fkngoose/.local/state";
+      XDG_CACHE_HOME = "/home/fkngoose/.cache";
+    };
+  };
+}
