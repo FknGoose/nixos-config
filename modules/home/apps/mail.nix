@@ -156,6 +156,9 @@ let
           printf 'Host %s\n' "$imap_host"
           printf 'Port %s\n' "$imap_port"
           printf 'User %s\n' "$user"
+          # Avoid GSSAPI/Kerberos: some servers advertise it and isync then
+          # fails instead of falling back to the password we actually have.
+          printf 'AuthMechs LOGIN PLAIN\n'
           printf 'PassCmd "%s"\n' "$(pass_cmd "$name")"
           printf 'TLSType %s\n\n' "$imap_tls"
           printf 'IMAPStore %s-remote\n' "$id"
