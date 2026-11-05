@@ -317,6 +317,8 @@ in
                 off
             }
             tab-indicator {
+                hide-when-single-tab
+                place-within-column
                 active-color "#${config.lib.stylix.colors.base0B}"
                 inactive-color "#${config.lib.stylix.colors.base03}"
                 width 4
