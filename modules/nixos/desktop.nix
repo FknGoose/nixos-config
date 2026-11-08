@@ -1,6 +1,27 @@
-{ config, lib, pkgs, inputs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  inputs,
+  ...
+}:
 {
   security.pam.services.swaylock = { };
+
+  # The battery guard runs as a systemd user service, outside the logind
+  # session, so polkit would otherwise require a password it cannot ask for.
+  security.polkit = {
+    enable = true;
+    extraConfig = ''
+      polkit.addRule(function(action, subject) {
+        if ((action.id == "org.freedesktop.login1.power-off" ||
+             action.id == "org.freedesktop.login1.power-off-multiple-sessions") &&
+            subject.isInGroup("wheel")) {
+          return polkit.Result.YES;
+        }
+      });
+    '';
+  };
 
   fonts = {
     packages = with pkgs; [
@@ -40,5 +61,5 @@
     steam.enable = true;
   };
   xdg.portal.extraPortals = [ pkgs.xdg-desktop-portal-termfilechooser ];
-  systemd.user.services.xdg-document-portal.wantedBy = [ "default.target" ]; 
+  systemd.user.services.xdg-document-portal.wantedBy = [ "default.target" ];
 }

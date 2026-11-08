@@ -1,4 +1,10 @@
-{ config, lib, pkgs, inputs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  inputs,
+  ...
+}:
 
 let
 
@@ -58,6 +64,61 @@ let
     rm -f "$TMP_SHOT"
   '';
 
+  # KDE-style critical battery guard: 60 s countdown with click-to-cancel and
+  # an AC check. It detaches itself because batsignal runs `-D` synchronously.
+  battery-critical = pkgs.writeShellScriptBin "battery-critical" ''
+    export PATH="${pkgs.coreutils}/bin:${pkgs.util-linux}/bin:${pkgs.libnotify}/bin:${pkgs.systemd}/bin:$PATH"
+
+    if [ -z "''${BATTERY_CRITICAL_DETACHED:-}" ]; then
+      BATTERY_CRITICAL_DETACHED=1 exec "${pkgs.util-linux}/bin/setsid" -f "$0"
+      exit 0
+    fi
+
+    state_dir="''${XDG_RUNTIME_DIR:-/tmp}"
+    cancel_flag="$state_dir/battery-critical.cancelled"
+    exec 9>"$state_dir/battery-critical.lock"
+    flock -n 9 || exit 0
+
+    discharging() {
+      local status
+      status=$(cat /sys/class/power_supply/BAT*/status 2>/dev/null | head -n 1)
+      [ "$status" = "Discharging" ]
+    }
+
+    discharging || exit 0
+    rm -f "$cancel_flag"
+
+    (
+      notify-send -u critical -a battery -A cancel=Cancel -t 60000 \
+        "Battery critically low" \
+        "Powering off in 60 seconds. Click this notification to cancel." |
+        while IFS= read -r action; do
+          [ "$action" = "cancel" ] && : > "$cancel_flag"
+        done
+    ) &
+
+    remaining=60
+    while [ "$remaining" -gt 0 ]; do
+      [ -e "$cancel_flag" ] && break
+      discharging || break
+      sleep 1
+      remaining=$((remaining - 1))
+    done
+
+    if [ -e "$cancel_flag" ]; then
+      rm -f "$cancel_flag"
+      notify-send -a battery -t 5000 "Shutdown cancelled" "Battery guard stopped."
+      exit 0
+    fi
+
+    if ! discharging; then
+      notify-send -a battery -t 5000 "Shutdown cancelled" "Power connected."
+      exit 0
+    fi
+
+    systemctl poweroff
+  '';
+
   screen-record-toggle = pkgs.writeShellScriptBin "screen-record-toggle" ''
     export PATH="${pkgs.slurp}/bin:${pkgs.procps}/bin:${pkgs.libnotify}/bin:${pkgs.coreutils}/bin:$PATH"
     readonly STATE="''${XDG_RUNTIME_DIR:-/tmp}/recording"
@@ -98,7 +159,7 @@ let
   '';
 
 in
-  {
+{
 
   imports = [
     ./waybar.nix
@@ -122,6 +183,7 @@ in
     pkgs.wtype
     pkgs.xwayland-satellite
     pkgs.hyprsunset
+    pkgs.brightnessctl
   ];
 
   programs = {
@@ -139,8 +201,6 @@ in
         };
       };
     };
-
-
 
     swaylock = {
       enable = true;
@@ -176,7 +236,10 @@ in
         "-c"
         "10"
         "-d"
-        "5"
+        "3"
+        "-e"
+        "-D"
+        "${battery-critical}/bin/battery-critical"
       ];
     };
     mako = {
@@ -212,20 +275,29 @@ in
     swayidle = {
       enable = true;
       events = {
-        before-sleep = "${pkgs.swaylock-effects}/bin/swaylock -f && ${pkgs.rbw}/bin/rbw lock";
-        lock = "${pkgs.swaylock-effects}/bin/swaylock -f && ${pkgs.rbw}/bin/rbw lock";
+        before-sleep = "${pkgs.rbw}/bin/rbw lock; ${pkgs.swaylock-effects}/bin/swaylock -f";
+        lock = "${pkgs.rbw}/bin/rbw lock; ${pkgs.swaylock-effects}/bin/swaylock -f";
       };
       timeouts = [
         {
-          timeout = 300;
-          command = "${pkgs.swaylock-effects}/bin/swaylock -f";
+          # DE-style pre-lock dim, 30 s before the lock. `-s` remembers the
+          # current brightness and `resume` restores it on any input, which
+          # also resets the idle timers so the lock never happens.
+          timeout = 570;
+          command = "${pkgs.brightnessctl}/bin/brightnessctl -s set 30%";
+          resumeCommand = "${pkgs.brightnessctl}/bin/brightnessctl -r";
         }
         {
+          # 10 minutes idle: real lock (wallpaper + clock, no grace window).
           timeout = 600;
-          command = "${pkgs.niri}/bin/niri msg action power-off-monitors";
+          command = "${pkgs.rbw}/bin/rbw lock; ${pkgs.swaylock-effects}/bin/swaylock -f";
         }
         {
           timeout = 900;
+          command = "${pkgs.niri}/bin/niri msg action power-off-monitors";
+        }
+        {
+          timeout = 1200;
           command = "systemctl suspend";
         }
       ];
