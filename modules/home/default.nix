@@ -22,23 +22,26 @@ let
         chmod 600 "$ARGS_FILE"
 
         cleanup() {
-          if [ -n "$ARGS_FILE" ] && [ -f "$ARGS_FILE" ]; then
-            rm -f "$ARGS_FILE"
-          fi
+          rm -f "$ARGS_FILE"
         }
         trap cleanup EXIT INT TERM
 
         cat << EOF > "$ARGS_FILE"
     /v:$RDP_SERVER
     /u:v_perminov
+    /d:BRT
     /p:$(cat "$RDP_PASS_FILE")
     /drive:Windows,$LOCAL_SHARE
     +dynamic-resolution
     -grab-keyboard
     +clipboard
-    /cert:ignore
+    /cert:tofu
     /network:auto
     +auto-reconnect
+    +multitransport
+    /gfx:AVC444
+    /log-level:WARN
+    /log-filters:com.freerdp.client.x11:ERROR,com.freerdp.core.rdp:ERROR,com.winpr.sspi.Kerberos:OFF
     EOF
 
         echo "Connecting directly to $RDP_SERVER..."
