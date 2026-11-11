@@ -40,6 +40,7 @@
   
   services = {
     throttled.enable = false;
+    fwupd.enable = true;
     tlp = {
       enable = true;
       pd.enable = true;
