@@ -128,6 +128,7 @@ in
     package = opencodePackage;
     mutableSettings = false;
     settings = { };
+    cli.terminal.copy = "manual";
   };
 
   age.secrets.openrouter-api-key = {
