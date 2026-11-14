@@ -32,6 +32,7 @@ let
     /d:BRT
     /p:$(cat "$RDP_PASS_FILE")
     /drive:Windows,$LOCAL_SHARE
+    /scale-desktop:125
     +dynamic-resolution
     -grab-keyboard
     +clipboard
