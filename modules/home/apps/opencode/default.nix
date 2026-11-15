@@ -92,6 +92,7 @@ in
       Wants = [ "openrouter-proxy.service" ];
     };
     Service = {
+      ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p ${lib.escapeShellArg "${home}/Opencode/handoff"} ${lib.escapeShellArg "${home}/Opencode/vm-work"} ${lib.escapeShellArg "${home}/Opencode/vm-state"}";
       ExecStart = "${vmPackage}/bin/opencode-vm";
       Restart = "on-failure";
       RestartSec = 2;
