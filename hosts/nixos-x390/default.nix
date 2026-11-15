@@ -14,6 +14,10 @@
 
   networking.hostName = "nixos-x390";
   boot = {
+    blacklistedKernelModules = [
+      # Workaround: kernel panic in thunderbolt (tb_switch_debugfs_remove NULL deref on pciehp/runtime-PM)
+      "thunderbolt"
+    ];
     extraModprobeConfig = ''
     options thinkpad_acpi fan_control=1
     '';
