@@ -10,6 +10,9 @@ let
     # Describes the VM to the agent. Appended after the built-in system
     # prompt, so it does not replace any of OpenCode's own guidance.
     instructions = [ "/etc/opencode/AGENTS.md" ];
+    # Skills live in the store and are linked into /etc read-only. Each
+    # subdirectory with a SKILL.md becomes one skill, named after it.
+    skills = [ "/etc/opencode/skills" ];
     # The real key lives only in the host-side proxy. This is a dummy value;
     # the proxy replaces the Authorization header before calling OpenRouter.
     providers.openrouter.settings = {
@@ -86,10 +89,12 @@ in
         proto = "9p";
         readOnly = false;
       }
+      # Persistent hand-off folder: session artifacts live here, one
+      # directory per OpenCode session.
       {
-        tag = "out";
-        source = "/home/fkngoose/Opencode/vm-out";
-        mountPoint = "/out";
+        tag = "handoff";
+        source = "/home/fkngoose/Opencode/handoff";
+        mountPoint = "/handoff";
         proto = "9p";
         readOnly = false;
       }
@@ -178,6 +183,11 @@ in
 
   environment.etc."opencode/opencode.json".text = builtins.toJSON opencodeConfig;
 
+  # The handoff skill keeps session artifacts in one folder per OpenCode
+  # session. Stored in the repo so the agent gets the same workflow on every
+  # boot instead of relying on files in the tmpfs home directory.
+  environment.etc."opencode/skills/handoff".source = ./skills/handoff;
+
   # Machine facts for the agent. Generated here so the file is immutable and
   # lives in the store instead of the tmpfs home directory. Referenced from
   # opencodeConfig.instructions above.
@@ -200,10 +210,57 @@ in
       from the host. Sessions, logs and shell snapshots survive restarts.
     - `/home/fkngoose/nixos-config` is a writable 9p share of the host's
       `~/Opencode/vm-work`. Edits land on the host immediately.
-    - `/out` is a writable 9p share of the host's `~/Opencode/vm-out`. Write
-      deliverable patches and artifacts here.
+    - `/handoff` is a writable 9p share of the host's `~/Opencode/handoff`. It
+      is the persistent hand-off folder for artifacts, not scratch space; see
+      "Deliverables" below.
     - `/src/nixos-config` is a read-only view of the host's real repository.
       Writes fail with EROFS; use it as the source of truth.
+
+    ## Deliverables
+
+    Every artifact belongs to one session folder under `/handoff/sessions/`.
+    The folder name and the TUI session title are the same string, and both are
+    managed by the `handoff` skill:
+
+        S=/etc/opencode/skills/handoff/scripts/handoff.sh
+        bash "$S" init --title "short title"
+        bash "$S" path
+
+    Run `init` once at the start of a session, before writing files, and use
+    the path it prints for every deliverable. If files arrive later, run
+    `inbox`. Do not create session folders by hand, do not pick your own
+    folder name, and do not write directly into `/handoff`.
+
+    Input files live in the session's `inputs/`. Keep related files together: a
+    patch and its checklist, a `.typ` source and its figures, a log and the
+    report it supports. Use subdirectories for independent deliverables. Never
+    edit or move another session's folder. Subagents write into the parent
+    session's folder when the parent passes one; otherwise they run `init` with
+    their own `OPENCODE_SESSION_ID`.
+
+    At the end, list the paths you created in the final answer.
+
+    ## Apply sequences
+
+    The user runs commands on the host, which does not see `/handoff`, `/src`
+    or the VM home, so translate every path:
+
+    | In the VM | On the host |
+    |---|---|
+    | `/handoff/...` | `~/Opencode/handoff/...` |
+    | `/src/nixos-config/...` | `~/nixos-config/...` |
+    | `/home/fkngoose/nixos-config/...` | `~/Opencode/vm-work/...` |
+
+    Apply patches to the real repository, not to the work copy:
+
+        cd ~/nixos-config
+        git apply --check ~/Opencode/handoff/sessions/<title>/<patch>.patch
+        git apply ~/Opencode/handoff/sessions/<title>/<patch>.patch
+
+    Never put a VM path (`/handoff/...`, `/src/...`, `/home/fkngoose/...`) into
+    a command that the user is supposed to run on the host. Add
+    `sudo nixos-rebuild switch` only when the user asks to deploy; do not add
+    backups, commits, pushes, or service restarts on your own.
 
     ## Network
 
