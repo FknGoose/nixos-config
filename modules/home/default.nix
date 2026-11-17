@@ -116,6 +116,14 @@ in
           User = "git";
           IdentityFile = "${config.home.homeDirectory}/.ssh/id_ed25519";
         };
+        "vps" = {
+          HostName = "185.185.70.70";
+          User = "root";
+          IdentityFile = "${config.home.homeDirectory}/.ssh/id_ed25519";
+          IdentitiesOnly = true;
+          ServerAliveInterval = 60;
+          ServerAliveCountMax = 3;
+        };
       };
     };
     nh = {
