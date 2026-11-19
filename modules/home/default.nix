@@ -8,45 +8,63 @@
 let
 
   rdp-connect = pkgs.writeShellScriptBin "rdp-connect" ''
-        set -e
+    set -eu
 
-        export PATH="${pkgs.coreutils}/bin:${pkgs.freerdp}/bin:$PATH"
+    export PATH="${pkgs.coreutils}/bin:${pkgs.freerdp}/bin:$PATH"
 
-        RDP_PASS_FILE="${config.age.secrets.rdp-pass.path}"
-        LOCAL_SHARE="${config.home.homeDirectory}/Windows"
-        RDP_SERVER="192.168.49.2:3389"
+    RDP_PASS_FILE="${config.age.secrets.rdp-pass.path}"
+    LOCAL_SHARE="${config.home.homeDirectory}/Windows"
+    RDP_USER="v_perminov"
+    RDP_DOMAIN="BRT"
+    RDP_PORT="3389"
 
-        mkdir -p "$LOCAL_SHARE"
+    host="''${1:-SUBMARINE-SRV}"
+    case "$host" in
+      SUBMARINE-SRV) HOST="192.168.49.2" ;;
+      ROCKET-SRV) HOST="192.168.49.1" ;;
+      BRT-3 | BRT-4 | BRT-6 | BRT-7 | BRT-8 | BRT-9 | BRT-10 | BRT-11 | BRT-12 | BRT-13 | BRT-14 | BRT-16 | BRT-17 | BRT-18 | BRT-19)
+        HOST="192.168.3.''${host#BRT-}"
+        ;;
+      *)
+        echo "rdp-connect: unknown host '$host'" >&2
+        echo "known hosts: SUBMARINE-SRV, ROCKET-SRV, BRT-3, BRT-4, BRT-6..BRT-14, BRT-16..BRT-19" >&2
+        exit 2
+        ;;
+    esac
 
-        ARGS_FILE=$(mktemp -p /dev/shm rdp-args.XXXXXX)
-        chmod 600 "$ARGS_FILE"
+    RDP_SERVER="$HOST:$RDP_PORT"
 
-        cleanup() {
-          rm -f "$ARGS_FILE"
-        }
-        trap cleanup EXIT INT TERM
+    mkdir -p "$LOCAL_SHARE"
 
-        cat << EOF > "$ARGS_FILE"
-    /v:$RDP_SERVER
-    /u:v_perminov
-    /d:BRT
-    /p:$(cat "$RDP_PASS_FILE")
-    /drive:Windows,$LOCAL_SHARE
-    /scale-desktop:125
-    +dynamic-resolution
-    -grab-keyboard
-    +clipboard
-    /cert:tofu
-    /network:auto
-    +auto-reconnect
-    +multitransport
-    /gfx:AVC444
-    /log-level:WARN
-    /log-filters:com.freerdp.client.x11:ERROR,com.freerdp.core.rdp:ERROR,com.winpr.sspi.Kerberos:OFF
-    EOF
+    ARGS_FILE=$(mktemp -p /dev/shm rdp-args.XXXXXX)
+    chmod 600 "$ARGS_FILE"
 
-        echo "Connecting directly to $RDP_SERVER..."
-        xfreerdp /args-from:file:"$ARGS_FILE"
+    cleanup() {
+      rm -f "$ARGS_FILE"
+    }
+    trap cleanup EXIT INT TERM
+
+    cat <<EOF > "$ARGS_FILE"
+/v:$RDP_SERVER
+/u:$RDP_USER
+/d:$RDP_DOMAIN
+/p:$(cat "$RDP_PASS_FILE")
+/drive:Windows,$LOCAL_SHARE
+/scale-desktop:125
++dynamic-resolution
+-grab-keyboard
++clipboard
+/cert:tofu
+/network:auto
++auto-reconnect
++multitransport
+/gfx:AVC444
+/log-level:WARN
+/log-filters:com.freerdp.client.x11:ERROR,com.freerdp.core.rdp:ERROR,com.winpr.sspi.Kerberos:OFF
+EOF
+
+    echo "Connecting to $RDP_SERVER..."
+    xfreerdp /args-from:file:"$ARGS_FILE"
   '';
 
 in
