@@ -240,6 +240,11 @@ in
 
     At the end, list the paths you created in the final answer.
 
+    Do not create README, NOTES, or similar summary files unless the user
+    explicitly asks for them. The deliverable is the artifact the user
+    requested; the explanation belongs in the final answer, not in an extra
+    file.
+
     ## Apply sequences
 
     The user runs commands on the host, which does not see `/handoff`, `/src`
