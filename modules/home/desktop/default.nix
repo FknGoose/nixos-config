@@ -184,6 +184,7 @@ in
     pkgs.xwayland-satellite
     pkgs.hyprsunset
     pkgs.brightnessctl
+    pkgs.wxmaxima
   ];
 
   programs = {
