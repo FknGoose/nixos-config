@@ -2,7 +2,6 @@
   config,
   lib,
   pkgs,
-  inputs,
   self,
   ...
 }:
@@ -12,7 +11,7 @@ let
   home = config.home.homeDirectory;
   port = 13421;
 
-  opencodePackage = inputs.opencode.packages.${pkgs.stdenv.hostPlatform.system}.opencode;
+  opencodePackage = self.packages.${pkgs.stdenv.hostPlatform.system}.opencode;
   vmPackage = self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-vm;
 
   # Host-side egress proxy. The VM never sees the real OpenRouter key: it

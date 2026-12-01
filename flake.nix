@@ -47,15 +47,34 @@
       home-manager,
       ...
     }:
+    let
+      # Hash update from anomalyco/opencode#66375 (not merged yet).
+      opencodeNodeModulesHash = {
+        x86_64-linux = "sha256-chUThDdILbXdmVUlgKp7oz8ybpHW5Q4OIUCu7hDUqWE=";
+        aarch64-linux = "sha256-/RPh7rl1eCUfN/ltxr2pQmnxloKDW+UC7QGQqZWZkqg=";
+        aarch64-darwin = "sha256-+yUTsVPONsCnJDTATURkr1+INY7NnzkucvvgwszU7cI=";
+      };
+      mkOpencode =
+        system:
+        let
+          pkg = inputs.opencode.packages.${system}.opencode;
+        in
+        pkg.override {
+          node_modules = pkg.node_modules.override {
+            hash = opencodeNodeModulesHash.${system};
+          };
+        };
+    in
     {
       formatter.x86_64-linux = nixpkgs.legacyPackages.x86_64-linux.nixfmt-tree; 
       packages.x86_64-linux = (import ./pkgs { pkgs = nixpkgs.legacyPackages.x86_64-linux; }) // {
+        opencode = mkOpencode "x86_64-linux";
         opencode-vm = nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/opencode-vm {
           runner = self.nixosConfigurations.opencode-vm.config.microvm.declaredRunner;
         };
       };
       nixosConfigurations.opencode-vm = nixpkgs.lib.nixosSystem {
-        specialArgs = { inherit inputs; };
+        specialArgs = { inherit inputs self; };
         modules = [
           inputs.microvm.nixosModules.microvm
           ./hosts/opencode-vm

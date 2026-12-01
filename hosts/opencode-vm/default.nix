@@ -1,8 +1,8 @@
-{ config, lib, pkgs, inputs, ... }:
+{ config, lib, pkgs, inputs, self, ... }:
 
 let
   system = pkgs.stdenv.hostPlatform.system;
-  opencodePackage = inputs.opencode.packages.${system}.opencode;
+  opencodePackage = self.packages.${system}.opencode;
   mcp-nixos = inputs.mcp-nixos.packages.${system}.default;
   port = 13421;
 
