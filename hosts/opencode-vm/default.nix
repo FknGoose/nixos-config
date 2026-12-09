@@ -30,6 +30,7 @@ let
     mcp.servers.nixos = {
       type = "local";
       command = [ "${mcp-nixos}/bin/mcp-nixos" ];
+      protocol = "legacy";
     };
   };
 in
@@ -71,23 +72,17 @@ in
       }
     ];
 
-    # The real repository is read-only reference. The agent works on a copy
-    # exported from the host at /home/fkngoose/Opencode/vm-work, mounted at
-    # the same absolute path as on the host so TUI project paths match.
+    # The host exposes repositories read-only through a single bindfs view,
+    # exported here with virtiofs. Repos are added on the host by symlink, so
+    # this share is static and the VM does not need a restart.
     shares = [
       {
-        tag = "src";
-        source = "/home/fkngoose/nixos-config";
-        mountPoint = "/src/nixos-config";
-        proto = "9p";
+        tag = "ro";
+        source = "/home/fkngoose/Opencode/ro";
+        mountPoint = "/home/fkngoose/Opencode/ro";
+        proto = "virtiofs";
         readOnly = true;
-      }
-      {
-        tag = "work";
-        source = "/home/fkngoose/Opencode/vm-work";
-        mountPoint = "/home/fkngoose/nixos-config";
-        proto = "9p";
-        readOnly = false;
+        socket = "/run/user/1000/opencode-vm-ro.sock";
       }
       # Persistent hand-off folder: session artifacts live here, one
       # directory per OpenCode session.
@@ -208,13 +203,12 @@ in
 
     - `/home/fkngoose/.local/share/opencode` is a 2 GiB ext4 volume mounted
       from the host. Sessions, logs and shell snapshots survive restarts.
-    - `/home/fkngoose/nixos-config` is a writable 9p share of the host's
-      `~/Opencode/vm-work`. Edits land on the host immediately.
+    - `/home/fkngoose/Opencode/ro` is a live, read-only view of host
+      repositories, one directory per repo. It is the same absolute path on
+      the host and in the VM. Writes fail with EROFS.
     - `/handoff` is a writable 9p share of the host's `~/Opencode/handoff`. It
       is the persistent hand-off folder for artifacts, not scratch space; see
       "Deliverables" below.
-    - `/src/nixos-config` is a read-only view of the host's real repository.
-      Writes fail with EROFS; use it as the source of truth.
 
     ## Deliverables
 
@@ -247,23 +241,24 @@ in
 
     ## Apply sequences
 
-    The user runs commands on the host, which does not see `/handoff`, `/src`
-    or the VM home, so translate every path:
+    The user runs commands on the host, which does not see `/handoff` or the
+    VM home, so translate every path:
 
     | In the VM | On the host |
     |---|---|
     | `/handoff/...` | `~/Opencode/handoff/...` |
-    | `/src/nixos-config/...` | `~/nixos-config/...` |
-    | `/home/fkngoose/nixos-config/...` | `~/Opencode/vm-work/...` |
+    | `/home/fkngoose/Opencode/ro/...` | `~/Opencode/ro/...` (same path) |
 
-    Apply patches to the real repository, not to the work copy:
+    Apply patches in the real repository on the host. The path is the one the
+    user registered with `opencode-ro`; `~/nixos-config` is only the common
+    case:
 
         cd ~/nixos-config
         git apply --check ~/Opencode/handoff/sessions/<title>/<patch>.patch
         git apply ~/Opencode/handoff/sessions/<title>/<patch>.patch
 
-    Never put a VM path (`/handoff/...`, `/src/...`, `/home/fkngoose/...`) into
-    a command that the user is supposed to run on the host. Add
+    Never put a VM path (`/handoff/...`, `/home/fkngoose/...`) into a command
+    that the user is supposed to run on the host. Add
     `sudo nixos-rebuild switch` only when the user asks to deploy; do not add
     backups, commits, pushes, or service restarts on your own.
 
@@ -282,10 +277,20 @@ in
       cannot work. Deliver changes as patches instead.
     - Never print the contents of `/run/credentials/` or of any file inside it.
 
-    ## Getting current sources
+    ## Repositories
 
-    - The work copy can lag behind the host. Before relying on file contents,
-      compare against `/src/nixos-config` and sync from it when they differ.
+    - Host repositories are visible read-only under
+      `/home/fkngoose/Opencode/ro/<name>`, at the same absolute path as on the
+      host. The view is live: changes made on the host appear immediately.
+    - Work on a copy in `/tmp`:
+      `git clone /home/fkngoose/Opencode/ro/<name> /tmp/<name>`. A clone
+      contains committed state and preserves symlinks; it does not include
+      uncommitted host changes. Read those from the live view directly, or
+      copy the changed files explicitly.
+    - Do not copy repositories into the VM home and do not create copies
+      elsewhere. Deliver changes as patches in the session handoff folder.
+    - The view expands symlinks that live inside repositories. Do not search
+      the view recursively; work in the `/tmp` copy.
   '';
 
   systemd.tmpfiles.rules = [
@@ -297,7 +302,6 @@ in
     "d /home/fkngoose/.local/state/opencode 0755 fkngoose users -"
     "d /home/fkngoose/.cache 0755 fkngoose users -"
     "d /home/fkngoose/.cache/opencode 0755 fkngoose users -"
-    "d /src 0755 root root -"
   ];
 
   # The volume mounts with a root-owned root directory. Hand it to the
@@ -326,7 +330,9 @@ in
     ];
     serviceConfig = {
       User = "fkngoose";
-      WorkingDirectory = "/home/fkngoose/nixos-config";
+      # The repository view is read-only, so the server's working directory
+      # must stay writable. Sessions open the view explicitly.
+      WorkingDirectory = "/home/fkngoose";
       LoadCredential = "OPENCODE_SERVER_PASSWORD";
       ExecStart = "${pkgs.writeShellScript "opencode-serve" ''
         set -euo pipefail

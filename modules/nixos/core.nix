@@ -43,4 +43,7 @@
   i18n.extraLocales = [ "en_IE.UTF-8/UTF-8" ];
   services.udisks2.enable = true;
   programs.zsh.enable = true;
+  # fusermount3 setuid wrapper: lets the opencode VM expose a bindfs-backed
+  # read-only repository view without root.
+  programs.fuse.enable = true;
 }

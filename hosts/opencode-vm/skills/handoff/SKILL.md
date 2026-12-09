@@ -75,9 +75,7 @@ The user runs commands on the host. Translate every VM path before printing it:
 | In the VM | On the host |
 | --- | --- |
 | `/handoff/...` | `~/Opencode/handoff/...` |
-| `/out/...` | `~/Opencode/vm-out/...` |
-| `/src/nixos-config/...` | `~/nixos-config/...` |
-| `/home/fkngoose/nixos-config/...` | `~/Opencode/vm-work/...` |
+| `/home/fkngoose/Opencode/ro/...` | `~/Opencode/ro/...` (same path) |
 
 Never put a VM path into a command the user is supposed to run on the host.
 The script prints the host path next to the VM path; copy the host path.
