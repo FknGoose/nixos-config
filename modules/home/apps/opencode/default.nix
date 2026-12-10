@@ -80,37 +80,82 @@ let
     '';
   };
 
-  # Foreground bindfs over a directory of symlinks. New repositories are added
-  # by creating a symlink, so the mount tree never changes and virtiofsd does
-  # not need a restart. Running in the foreground lets systemd own the
+  # nixpkgs installs mergerfs's own mergerfs-fusermount helper in $out/bin,
+  # but it cannot be setuid there and mergerfs tries it first. The vendored
+  # libfuse tries FUSERMOUNT_PROG's own binary first and then the same name on
+  # PATH; renaming it to fusermount3 makes both $out paths miss and fall
+  # through to the setuid /run/wrappers/bin/fusermount3. Note this rebuilds
+  # mergerfs locally: overrideAttrs defeats the binary cache.
+  mergerfsRo = pkgs.mergerfs.overrideAttrs (old: {
+    postPatch = (old.postPatch or "") + ''
+      substituteInPlace vendored/libfuse/lib/mount_generic.h \
+        --replace-fail '#define FUSERMOUNT_PROG "fusermount"' '#define FUSERMOUNT_PROG "fusermount3"'
+    '';
+  });
+
+  # Foreground mergerfs over a directory of symlinks. New repositories are
+  # added by creating a symlink, so the mount tree never changes and virtiofsd
+  # does not need a restart. Running in the foreground lets systemd own the
   # process: on stop the mount is released only after virtiofsd closed it.
+  #
+  # mergerfs rather than bindfs: virtiofsd deduplicates inodes by (st_ino,
+  # st_dev) and an O_PATH fd on a FUSE mount does not pin the source inode.
+  # bindfs passes the source inode numbers through, so when a file is replaced
+  # on the host and its inode number is reused, virtiofsd maps the new path to
+  # the stale entry and serves the contents of the old file. mergerfs computes
+  # inodes from the path (inodecalc=path-hash), so a given path always has the
+  # same identity and no other path can collide with it.
   roMount = pkgs.writeShellApplication {
     name = "opencode-ro-mount";
     runtimeInputs = [
-      pkgs.bindfs
+      mergerfsRo
       pkgs.coreutils
-      pkgs.fuse3
+    ];
+    text = ''
+      set -euo pipefail
+      # The setuid fusermount3 wrapper lives in /run/wrappers/bin.
+      PATH="/run/wrappers/bin:$PATH"
+      links=${lib.escapeShellArg "${home}/Opencode/links"}
+      view=${lib.escapeShellArg "${home}/Opencode/ro"}
+      mkdir -p "$links"
+      # A previous crash can leave a disconnected FUSE mount behind, and
+      # mountpoint(1) reports false for an ENOTCONN mount, so try the unmount
+      # unconditionally.
+      fusermount3 -u "$view" 2>/dev/null || fusermount3 -uz "$view" 2>/dev/null || true
+      mkdir -p "$view"
+      # follow-symlinks=directory resolves the top-level repo links while
+      # keeping file symlinks inside repositories as symlinks.
+      exec mergerfs -f \
+        -o ro,no-allow-other,follow-symlinks=directory,inodecalc=path-hash \
+        "$links" "$view"
+    '';
+  };
+
+  # The mount unit's ExecStartPost waits for the mount to actually appear, so
+  # that After= on it means "mounted", not just "mergerfs was exec'd".
+  waitView = pkgs.writeShellApplication {
+    name = "opencode-ro-wait-view";
+    runtimeInputs = [
+      pkgs.coreutils
       pkgs.util-linux
     ];
     text = ''
       set -euo pipefail
-      # The setuid fusermount3 wrapper lives in /run/wrappers/bin and must
-      # come before the non-setuid copy from runtimeInputs.
-      PATH="/run/wrappers/bin:$PATH"
-      links=${lib.escapeShellArg "${home}/Opencode/links"}
       view=${lib.escapeShellArg "${home}/Opencode/ro"}
-      mkdir -p "$links" "$view"
-      # A previous crash can leave a disconnected FUSE mount behind.
-      if mountpoint -q "$view"; then
-        fusermount3 -uz "$view" 2>/dev/null || fusermount3 -u "$view" 2>/dev/null || true
-      fi
-      exec bindfs -f -r --no-allow-other --resolve-symlinks "$links" "$view"
+      for ((i = 0; i < 100; i++)); do
+        if [ -e "$view/.mergerfs" ] && mountpoint -q "$view"; then
+          exit 0
+        fi
+        sleep 0.1
+      done
+      echo "opencode-ro: read-only view is not mounted: $view" >&2
+      exit 1
     '';
   };
 
   # Wait for virtiofsd's socket before starting qemu. The directory set is
-  # smaller than before: bindfs creates links/ and ro/, handoff and state are
-  # created here.
+  # smaller than before: mergerfs creates links/ and ro/, handoff and state
+  # are created here.
   vmPrep = pkgs.writeShellScript "opencode-vm-prep" ''
     set -euo pipefail
     runtime_dir="''${XDG_RUNTIME_DIR:-/run/user/1000}"
@@ -127,7 +172,7 @@ let
   '';
 
   # Register a host repository in the read-only view. It is a symlink into
-  # the bindfs source, so it appears in the VM immediately.
+  # the mergerfs source, so it appears in the VM immediately.
   opencodeRo = pkgs.writeShellApplication {
     name = "opencode-ro";
     runtimeInputs = [ pkgs.coreutils pkgs.git ];
@@ -174,30 +219,32 @@ in
     };
   };
 
-  # The bindfs view lives in its own unit so its lifecycle is ordered relative
-  # to virtiofsd: on stop virtiofsd releases the view first, then bindfs
-  # unmounts cleanly. bindfs runs in the foreground so systemd tracks it.
+  # The mergerfs view lives in its own unit so its lifecycle is ordered
+  # relative to virtiofsd: on stop virtiofsd releases the view first, then the
+  # view unmounts cleanly. mergerfs runs in the foreground so systemd tracks
+  # it.
   systemd.user.services.opencode-ro-mount = {
     Unit = {
-      Description = "bindfs read-only view of host repositories for the opencode VM";
+      Description = "mergerfs read-only view of host repositories for the opencode VM";
       PartOf = [ "opencode-vm.service" ];
       Before = [ "opencode-vm-virtiofsd.service" ];
     };
     Service = {
       ExecStart = "${roMount}/bin/opencode-ro-mount";
+      ExecStartPost = "${waitView}/bin/opencode-ro-wait-view";
       ExecStopPost = "-/run/wrappers/bin/fusermount3 -u ${home}/Opencode/ro";
       Restart = "no";
       TimeoutStopSec = 10;
     };
   };
 
-  # virtiofsd serves the bindfs view to the VM. It must start after the bindfs
+  # virtiofsd serves the mergerfs view to the VM. It must start after the
   # mount exists: virtiofsd clones the mount tree at startup and never sees
   # mounts added later.
   systemd.user.services.opencode-vm-virtiofsd = {
     Unit = {
       Description = "virtiofsd for the opencode read-only repository view";
-      Requires = [ "opencode-ro-mount.service" ];
+      BindsTo = [ "opencode-ro-mount.service" ];
       After = [ "opencode-ro-mount.service" ];
       PartOf = [ "opencode-vm.service" ];
       Before = [ "opencode-vm.service" ];

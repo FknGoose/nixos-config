@@ -72,7 +72,7 @@ in
       }
     ];
 
-    # The host exposes repositories read-only through a single bindfs view,
+    # The host exposes repositories read-only through a single mergerfs view,
     # exported here with virtiofs. Repos are added on the host by symlink, so
     # this share is static and the VM does not need a restart.
     shares = [
@@ -115,6 +115,11 @@ in
       printf '%s\n' "-fw_cfg name=opt/io.systemd.credentials/OPENCODE_SERVER_PASSWORD,file=/home/fkngoose/.local/state/opencode/vm-password"
     '');
   };
+
+  # microvm.nix mounts virtiofs shares without the ro flag. virtiofsd already
+  # runs with --readonly, but mounting the share read-only as well keeps the
+  # guest from even attempting writes and makes `mount` show the truth.
+  fileSystems."/home/fkngoose/Opencode/ro".options = lib.mkAfter [ "ro" ];
 
   fileSystems."/nix/.rw-store" = {
     device = "tmpfs";
@@ -289,8 +294,9 @@ in
       copy the changed files explicitly.
     - Do not copy repositories into the VM home and do not create copies
       elsewhere. Deliver changes as patches in the session handoff folder.
-    - The view expands symlinks that live inside repositories. Do not search
-      the view recursively; work in the `/tmp` copy.
+    - The view expands symlinks to directories, including ones inside
+      repositories. Symlinks to files are left as symlinks. Do not search the
+      view recursively; work in the `/tmp` copy.
   '';
 
   systemd.tmpfiles.rules = [
