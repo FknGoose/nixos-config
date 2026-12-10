@@ -64,11 +64,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -z "$root" ]; then
-  if [ -d /handoff ]; then
-    root=/handoff
-  else
-    root=/out
-  fi
+  root=/home/fkngoose/Opencode/handoff
 fi
 
 sessions="$root/sessions"
@@ -164,25 +160,9 @@ inputs: inputs/
 EOF
 }
 
-host_path() {
-  local dir="$1"
-  case "$dir" in
-    /handoff/*)
-      printf '~/Opencode/handoff/%s\n' "${dir#/handoff/}"
-      ;;
-    /out/*)
-      printf '~/Opencode/vm-out/%s\n' "${dir#/out/}"
-      ;;
-    *)
-      printf '%s\n' "$dir"
-      ;;
-  esac
-}
-
 print_paths() {
   local dir="$1"
-  printf 'VM:   %s\n' "$dir"
-  printf 'HOST: %s\n' "$(host_path "$dir")"
+  printf '%s\n' "$dir"
 }
 
 case "$command" in

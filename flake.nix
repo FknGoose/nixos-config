@@ -69,9 +69,6 @@
       formatter.x86_64-linux = nixpkgs.legacyPackages.x86_64-linux.nixfmt-tree; 
       packages.x86_64-linux = (import ./pkgs { pkgs = nixpkgs.legacyPackages.x86_64-linux; }) // {
         opencode = mkOpencode "x86_64-linux";
-        opencode-vm = nixpkgs.legacyPackages.x86_64-linux.callPackage ./pkgs/opencode-vm {
-          runner = self.nixosConfigurations.opencode-vm.config.microvm.declaredRunner;
-        };
       };
       nixosConfigurations.opencode-vm = nixpkgs.lib.nixosSystem {
         specialArgs = { inherit inputs self; };

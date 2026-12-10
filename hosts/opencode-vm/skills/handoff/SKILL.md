@@ -1,6 +1,6 @@
 ---
 name: Handoff
-description: Put session artifacts into a human-readable session folder and keep the TUI title, folder name, and host paths in sync. Use at the start of a session and whenever you create deliverables in the handoff share.
+description: Put session artifacts into a human-readable session folder and keep the TUI title, folder name, and paths in sync. Use at the start of a session and whenever you create deliverables in the handoff share.
 ---
 
 # Handoff
@@ -11,16 +11,15 @@ description: Put session artifacts into a human-readable session folder and keep
 - the TUI title and the folder name are the same string;
 - `SESSION.md` maps the stable `OPENCODE_SESSION_ID` to that folder;
 - incoming files in `inbox/` are moved into the session's `inputs/`;
-- host paths in apply sequences are derived from the VM path.
+- the session folder path is the same on the host and in the VM.
 
 The agent should not invent paths or run the individual steps by hand. Run the
 script and use the path it prints.
 
 ## Root
 
-The handoff root is `/handoff`. If that path is missing (an older image that
-still mounts `/out`), the script falls back to `/out`. Set `HANDOFF_ROOT` to
-override.
+The handoff root is `/home/fkngoose/Opencode/handoff`, the same absolute path
+on the host and in the VM. Set `HANDOFF_ROOT` to override.
 
 ## Workflow
 
@@ -37,7 +36,7 @@ The script:
 3. renames that folder and the TUI title if the title changed;
 4. creates the folder and `SESSION.md` when there is no match;
 5. moves everything from `<root>/inbox/` into `<folder>/inputs/`;
-6. prints the VM path and the matching host path.
+6. prints the session folder path.
 
 Use the printed path for every deliverable. Do not create a second folder for
 the same session.
@@ -70,15 +69,8 @@ bash scripts/handoff.sh path
 
 ## Apply sequences
 
-The user runs commands on the host. Translate every VM path before printing it:
-
-| In the VM | On the host |
-| --- | --- |
-| `/handoff/...` | `~/Opencode/handoff/...` |
-| `/home/fkngoose/Opencode/ro/...` | `~/Opencode/ro/...` (same path) |
-
-Never put a VM path into a command the user is supposed to run on the host.
-The script prints the host path next to the VM path; copy the host path.
+`~/Opencode/handoff` and `~/Opencode/ro` use the same absolute paths in the VM
+and on the host.
 
 A patch apply sequence looks like this:
 

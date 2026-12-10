@@ -13,10 +13,11 @@ let
     # Skills live in the store and are linked into /etc read-only. Each
     # subdirectory with a SKILL.md becomes one skill, named after it.
     skills = [ "/etc/opencode/skills" ];
-    # The real key lives only in the host-side proxy. This is a dummy value;
-    # the proxy replaces the Authorization header before calling OpenRouter.
+    # The real key lives only in the host-side proxy. The VM authenticates to
+    # the proxy with a per-session token; the proxy replaces the Authorization
+    # header before calling OpenRouter.
     providers.openrouter.settings = {
-      apiKey = "proxy";
+      apiKey = "{env:OPENROUTER_PROXY_TOKEN}";
       baseURL = "http://10.0.2.2:18080/api/v1";
     };
     # The VM is the security boundary. Inside it the agent may use any tool.
@@ -89,7 +90,7 @@ in
       {
         tag = "handoff";
         source = "/home/fkngoose/Opencode/handoff";
-        mountPoint = "/handoff";
+        mountPoint = "/home/fkngoose/Opencode/handoff";
         proto = "9p";
         readOnly = false;
       }
@@ -109,10 +110,14 @@ in
       }
     ];
 
-    # The password file is read by the host at VM launch time and handed to
-    # systemd via fw_cfg, so it never ends up in the Nix store.
+    # The per-session credentials are read by the host at VM launch time and
+    # handed to systemd via fw_cfg, so they never end up in the Nix store.
     extraArgsScript = toString (pkgs.writeShellScript "opencode-vm-credentials" ''
-      printf '%s\n' "-fw_cfg name=opt/io.systemd.credentials/OPENCODE_SERVER_PASSWORD,file=/home/fkngoose/.local/state/opencode/vm-password"
+      set -euo pipefail
+      runtime_dir="''${XDG_RUNTIME_DIR:-/run/user/1000}"
+      printf '%s\n' \
+        "-fw_cfg name=opt/io.systemd.credentials/OPENCODE_SERVER_PASSWORD,file=$runtime_dir/opencode-vm-password" \
+        "-fw_cfg name=opt/io.systemd.credentials/OPENROUTER_PROXY_TOKEN,file=$runtime_dir/opencode-proxy-token"
     '');
   };
 
@@ -211,15 +216,16 @@ in
     - `/home/fkngoose/Opencode/ro` is a live, read-only view of host
       repositories, one directory per repo. It is the same absolute path on
       the host and in the VM. Writes fail with EROFS.
-    - `/handoff` is a writable 9p share of the host's `~/Opencode/handoff`. It
-      is the persistent hand-off folder for artifacts, not scratch space; see
-      "Deliverables" below.
+    - `/home/fkngoose/Opencode/handoff` is a writable 9p share of the host's
+      `~/Opencode/handoff`. It is the same absolute path on both sides and is
+      the persistent hand-off folder for artifacts, not scratch space.
 
     ## Deliverables
 
-    Every artifact belongs to one session folder under `/handoff/sessions/`.
-    The folder name and the TUI session title are the same string, and both are
-    managed by the `handoff` skill:
+    Every artifact belongs to one session folder under
+    `/home/fkngoose/Opencode/handoff/sessions/`. The folder name and the TUI
+    session title are the same string, and both are managed by the `handoff`
+    skill:
 
         S=/etc/opencode/skills/handoff/scripts/handoff.sh
         bash "$S" init --title "short title"
@@ -228,44 +234,32 @@ in
     Run `init` once at the start of a session, before writing files, and use
     the path it prints for every deliverable. If files arrive later, run
     `inbox`. Do not create session folders by hand, do not pick your own
-    folder name, and do not write directly into `/handoff`.
+    folder name, and do not write directly into the handoff root.
 
-    Input files live in the session's `inputs/`. Keep related files together: a
-    patch and its checklist, a `.typ` source and its figures, a log and the
-    report it supports. Use subdirectories for independent deliverables. Never
-    edit or move another session's folder. Subagents write into the parent
-    session's folder when the parent passes one; otherwise they run `init` with
-    their own `OPENCODE_SESSION_ID`.
+    Input files live in the session's `inputs/`. Use subdirectories for
+    independent deliverables. Never edit or move another session's folder.
+    Subagents write into the parent session's folder when the parent passes
+    one; otherwise they run `init` with their own `OPENCODE_SESSION_ID`.
 
     At the end, list the paths you created in the final answer.
 
     Do not create README, NOTES, or similar summary files unless the user
     explicitly asks for them. The deliverable is the artifact the user
-    requested; the explanation belongs in the final answer, not in an extra
-    file.
+    requested.
 
     ## Apply sequences
 
-    The user runs commands on the host, which does not see `/handoff` or the
-    VM home, so translate every path:
-
-    | In the VM | On the host |
-    |---|---|
-    | `/handoff/...` | `~/Opencode/handoff/...` |
-    | `/home/fkngoose/Opencode/ro/...` | `~/Opencode/ro/...` (same path) |
-
-    Apply patches in the real repository on the host. The path is the one the
-    user registered with `opencode-ro`; `~/nixos-config` is only the common
-    case:
+    `~/Opencode/handoff` and `~/Opencode/ro` use the same absolute paths in the
+    VM and on the host. Apply patches in the real repository on the host; the
+    path is the one the user registered with `opencode-ro`, `~/nixos-config`
+    is only the common case:
 
         cd ~/nixos-config
         git apply --check ~/Opencode/handoff/sessions/<title>/<patch>.patch
         git apply ~/Opencode/handoff/sessions/<title>/<patch>.patch
 
-    Never put a VM path (`/handoff/...`, `/home/fkngoose/...`) into a command
-    that the user is supposed to run on the host. Add
-    `sudo nixos-rebuild switch` only when the user asks to deploy; do not add
-    backups, commits, pushes, or service restarts on your own.
+    Add `sudo nixos-rebuild switch` only when the user asks to deploy; do not
+    add backups, commits, pushes, or service restarts on your own.
 
     ## Network
 
@@ -310,23 +304,6 @@ in
     "d /home/fkngoose/.cache/opencode 0755 fkngoose users -"
   ];
 
-  # The volume mounts with a root-owned root directory. Hand it to the
-  # unprivileged user before the server starts.
-  systemd.services.opencode-state = {
-    description = "Prepare persistent OpenCode data";
-    wantedBy = [ "opencode.service" ];
-    before = [ "opencode.service" ];
-    unitConfig.RequiresMountsFor = [ "/home/fkngoose/.local/share/opencode" ];
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-    };
-    script = ''
-      ${pkgs.coreutils}/bin/install -d -o fkngoose -g users -m 700 \
-        /home/fkngoose/.local/share/opencode
-    '';
-  };
-
   systemd.services.opencode = {
     description = "OpenCode server";
     wantedBy = [ "multi-user.target" ];
@@ -334,15 +311,24 @@ in
       "local-fs.target"
       "network.target"
     ];
+    unitConfig.RequiresMountsFor = [ "/home/fkngoose/.local/share/opencode" ];
     serviceConfig = {
       User = "fkngoose";
+      # systemd-tmpfiles refuses to cross from a user-owned parent into a
+      # root-owned mount point (CHASE_SAFE), so hand the mounted volume root to
+      # the user as root before dropping privileges with User=.
+      ExecStartPre = "+${pkgs.coreutils}/bin/install -d -o fkngoose -g users -m 700 /home/fkngoose/.local/share/opencode";
       # The repository view is read-only, so the server's working directory
       # must stay writable. Sessions open the view explicitly.
       WorkingDirectory = "/home/fkngoose";
-      LoadCredential = "OPENCODE_SERVER_PASSWORD";
+      LoadCredential = [
+        "OPENCODE_SERVER_PASSWORD"
+        "OPENROUTER_PROXY_TOKEN"
+      ];
       ExecStart = "${pkgs.writeShellScript "opencode-serve" ''
         set -euo pipefail
         export OPENCODE_SERVER_PASSWORD="$(${pkgs.coreutils}/bin/cat "$CREDENTIALS_DIRECTORY/OPENCODE_SERVER_PASSWORD")"
+        export OPENROUTER_PROXY_TOKEN="$(${pkgs.coreutils}/bin/cat "$CREDENTIALS_DIRECTORY/OPENROUTER_PROXY_TOKEN")"
         exec ${opencodePackage}/bin/opencode serve --hostname 0.0.0.0 --port ${toString port}
       ''}";
       Restart = "always";

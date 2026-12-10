@@ -12,11 +12,11 @@ let
   port = 13421;
 
   opencodePackage = self.packages.${pkgs.stdenv.hostPlatform.system}.opencode;
-  vmPackage = self.packages.${pkgs.stdenv.hostPlatform.system}.opencode-vm;
+  vmRunner = self.nixosConfigurations.opencode-vm.config.microvm.declaredRunner;
 
   # Host-side egress proxy. The VM never sees the real OpenRouter key: it
-  # connects with a dummy key, and this proxy replaces the Authorization
-  # header before forwarding to openrouter.ai.
+  # authenticates with a per-session token, and this proxy replaces the
+  # Authorization header with the real key before forwarding to openrouter.ai.
   proxyConfig = pkgs.writeText "openrouter-proxy.cfg" ''
     global
       log stdout format raw local0
@@ -35,6 +35,8 @@ let
       bind 127.0.0.1:18080
       http-request deny unless { path_beg /api/v1/ }
       http-request deny if !{ method POST } !{ method GET }
+      http-request set-var(txn.expected) env(OPENROUTER_PROXY_AUTH)
+      http-request deny unless { req.hdr(Authorization) -m found } { req.hdr(Authorization),strcmp(txn.expected) eq 0 }
       http-request set-var(txn.key) env(OPENROUTER_API_KEY)
       http-request set-header Authorization "Bearer %[var(txn.key)]"
       http-request set-header Host openrouter.ai
@@ -43,6 +45,23 @@ let
     backend openrouter
       server openrouter openrouter.ai:443 ssl verify required ca-file ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
   '';
+
+  # Create a per-session secret if it does not exist yet. Both the server
+  # password and the proxy token are kept for the whole session so a running
+  # TUI can reconnect after a VM restart.
+  ensureSecret = pkgs.writeShellApplication {
+    name = "opencode-ensure-secret";
+    runtimeInputs = [ pkgs.coreutils ];
+    text = ''
+      set -euo pipefail
+      target="$1"
+      if [ ! -s "$target" ]; then
+        umask 077
+        head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$target"
+      fi
+      chmod 600 "$target"
+    '';
+  };
 
   opencodeUi = pkgs.writeShellApplication {
     name = "opencode-ui";
@@ -54,7 +73,6 @@ let
     text = ''
       set -euo pipefail
 
-      systemctl --user start openrouter-proxy.service
       systemctl --user start opencode-vm.service
 
       ready=0
@@ -71,7 +89,8 @@ let
         exit 1
       fi
 
-      password="$(${pkgs.coreutils}/bin/cat ${lib.escapeShellArg "${home}/.local/state/opencode/vm-password"})"
+      runtime_dir="''${XDG_RUNTIME_DIR:-/run/user/1000}"
+      password="$(${pkgs.coreutils}/bin/cat "$runtime_dir/opencode-vm-password")"
       export OPENCODE_PASSWORD="$password"
       ${lib.escapeShellArg "${opencodePackage}/bin/opencode"} \
         --server "http://127.0.0.1:${toString port}" "$@"
@@ -153,23 +172,34 @@ let
     '';
   };
 
-  # Wait for virtiofsd's socket before starting qemu. The directory set is
-  # smaller than before: mergerfs creates links/ and ro/, handoff and state
-  # are created here.
-  vmPrep = pkgs.writeShellScript "opencode-vm-prep" ''
-    set -euo pipefail
-    runtime_dir="''${XDG_RUNTIME_DIR:-/run/user/1000}"
-    ${pkgs.coreutils}/bin/mkdir -p ${home}/Opencode/handoff ${home}/Opencode/vm-state
-    sock="$runtime_dir/opencode-vm-ro.sock"
-    for _ in $(${pkgs.coreutils}/bin/seq 1 100); do
-      if [ -S "$sock" ]; then break; fi
-      ${pkgs.coreutils}/bin/sleep 0.1
-    done
-    if [ ! -S "$sock" ]; then
-      echo "opencode-vm: virtiofsd socket not ready: $sock" >&2
-      exit 1
-    fi
-  '';
+  # Wait for virtiofsd's socket before starting qemu, then make sure the
+  # session credentials exist. The password is deliberately created only once
+  # per user session: the host TUI keeps using it when the VM is restarted.
+  vmPrep = pkgs.writeShellApplication {
+    name = "opencode-vm-prep";
+    runtimeInputs = [
+      pkgs.coreutils
+      ensureSecret
+    ];
+    text = ''
+      set -euo pipefail
+      runtime_dir="''${XDG_RUNTIME_DIR:-/run/user/1000}"
+      mkdir -p ${home}/Opencode/handoff ${home}/Opencode/vm-state
+      rm -f "$runtime_dir/opencode-vm.sock"
+
+      sock="$runtime_dir/opencode-vm-ro.sock"
+      for _ in $(seq 1 100); do
+        if [ -S "$sock" ]; then break; fi
+        sleep 0.1
+      done
+      if [ ! -S "$sock" ]; then
+        echo "opencode-vm: virtiofsd socket not ready: $sock" >&2
+        exit 1
+      fi
+
+      opencode-ensure-secret "$runtime_dir/opencode-vm-password"
+    '';
+  };
 
   # Register a host repository in the read-only view. It is a symlink into
   # the mergerfs source, so it appears in the VM immediately.
@@ -198,23 +228,29 @@ in
 {
   home.packages = [ opencodeUi opencodeRo ];
 
+  programs.zsh.shellAliases.opencode = "opencode-ui";
+
   systemd.user.services.opencode-vm = {
     Unit = {
       Description = "OpenCode microVM";
-      After = [
-        "openrouter-proxy.service"
+      BindsTo = [
+        "opencode-ro-mount.service"
         "opencode-vm-virtiofsd.service"
       ];
-      Wants = [
-        "openrouter-proxy.service"
+      Requires = [ "openrouter-proxy.service" ];
+      After = [
+        "opencode-ro-mount.service"
         "opencode-vm-virtiofsd.service"
+        "openrouter-proxy.service"
       ];
     };
     Service = {
-      ExecStartPre = "${vmPrep}";
-      ExecStart = "${vmPackage}/bin/opencode-vm";
-      Restart = "on-failure";
-      RestartSec = 2;
+      ExecStartPre = "${vmPrep}/bin/opencode-vm-prep";
+      ExecStart = "${vmRunner}/bin/microvm-run";
+      ExecStopPost = "${pkgs.coreutils}/bin/rm -f %t/opencode-vm.sock";
+      # BindsTo stops this unit when virtiofsd exits, which would cancel an
+      # auto-restart anyway. Fail fast and let the user restart the chain.
+      Restart = "no";
       KillMode = "control-group";
     };
   };
@@ -240,7 +276,8 @@ in
 
   # virtiofsd serves the mergerfs view to the VM. It must start after the
   # mount exists: virtiofsd clones the mount tree at startup and never sees
-  # mounts added later.
+  # mounts added later. It is not restarted automatically: a fresh virtiofsd
+  # cannot reconnect to the running QEMU, so the VM is stopped instead.
   systemd.user.services.opencode-vm-virtiofsd = {
     Unit = {
       Description = "virtiofsd for the opencode read-only repository view";
@@ -253,8 +290,7 @@ in
       ExecStartPre = [ "${pkgs.coreutils}/bin/rm -f %t/opencode-vm-ro.sock" ];
       ExecStart = "${pkgs.virtiofsd}/bin/virtiofsd --socket-path=%t/opencode-vm-ro.sock --shared-dir=${home}/Opencode/ro --cache=auto --sandbox=namespace --inode-file-handles=never --readonly";
       ExecStopPost = "${pkgs.coreutils}/bin/rm -f %t/opencode-vm-ro.sock";
-      Restart = "always";
-      RestartSec = 2;
+      Restart = "no";
     };
   };
 
@@ -262,8 +298,10 @@ in
     Unit = {
       Description = "OpenRouter egress proxy for the opencode VM";
       After = [ "agenix.service" ];
+      PartOf = [ "opencode-vm.service" ];
     };
     Service = {
+      ExecStartPre = "${ensureSecret}/bin/opencode-ensure-secret %t/opencode-proxy-token";
       ExecStart = "${pkgs.writeShellScript "openrouter-proxy" ''
         set -euo pipefail
         key="$(${pkgs.coreutils}/bin/cat ${lib.escapeShellArg config.age.secrets.openrouter-api-key.path})"
@@ -271,13 +309,19 @@ in
           echo "openrouter-proxy: empty OpenRouter API key" >&2
           exit 1
         fi
+        runtime_dir="''${XDG_RUNTIME_DIR:-/run/user/1000}"
+        token="$(${pkgs.coreutils}/bin/cat "$runtime_dir/opencode-proxy-token")"
+        if [ -z "$token" ]; then
+          echo "openrouter-proxy: empty proxy token" >&2
+          exit 1
+        fi
         export OPENROUTER_API_KEY="$key"
+        export OPENROUTER_PROXY_AUTH="Bearer $token"
         exec ${pkgs.haproxy}/bin/haproxy -db -f ${proxyConfig}
       ''}";
       Restart = "always";
       RestartSec = 2;
     };
-    Install.WantedBy = [ "default.target" ];
   };
 
   # The host TUI only talks to the VM server. It must not have a provider

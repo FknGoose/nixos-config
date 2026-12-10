@@ -54,7 +54,6 @@ in
         size = 50000;
         share = true;
       };
-      shellAliases.opencode = "opencode-ui";
       initContent = ''
             zstyle ':completion:*' menu select
             PROMPT='[%n@%m:%F{blue}%~%f]
