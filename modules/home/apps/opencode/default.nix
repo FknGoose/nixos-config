@@ -197,6 +197,15 @@ let
         exit 1
       fi
 
+      # The VM images are sparse but the root and store images grow with use.
+      # Refuse to start when the host cannot hold a reasonable amount of new
+      # data instead of failing later inside the guest.
+      avail="$(df -m --output=avail ${home}/Opencode/vm-state | tail -n 1 | tr -d ' ')"
+      if [ "$avail" -lt 10240 ]; then
+        echo "opencode-vm: only ''${avail} MiB free in ${home}/Opencode/vm-state, need at least 10240 MiB" >&2
+        exit 1
+      fi
+
       opencode-ensure-secret "$runtime_dir/opencode-vm-password"
     '';
   };
@@ -205,7 +214,10 @@ let
   # the mergerfs source, so it appears in the VM immediately.
   opencodeRo = pkgs.writeShellApplication {
     name = "opencode-ro";
-    runtimeInputs = [ pkgs.coreutils pkgs.git ];
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.git
+    ];
     text = ''
       set -euo pipefail
       if [ "$(id -u)" -eq 0 ]; then
@@ -226,7 +238,10 @@ let
 
 in
 {
-  home.packages = [ opencodeUi opencodeRo ];
+  home.packages = [
+    opencodeUi
+    opencodeRo
+  ];
 
   programs.zsh.shellAliases.opencode = "opencode-ui";
 

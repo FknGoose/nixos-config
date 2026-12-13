@@ -19,7 +19,7 @@
       "thunderbolt"
     ];
     extraModprobeConfig = ''
-    options thinkpad_acpi fan_control=1
+      options thinkpad_acpi fan_control=1
     '';
     kernelParams = [
       "snd_intel_dspcfg.dsp_driver=3" # Force kernel to use SOF driver
@@ -41,8 +41,19 @@
       };
     };
   };
-  
+
   services = {
+    # Local Nix binary cache for the opencode VM. It listens on loopback only
+    # and is reached from the guest through slirp at 10.0.2.2:5000. No signing
+    # key is configured: Harmonia serves the signatures already stored in the
+    # host Nix database, so paths substituted from upstream caches verify in
+    # the guest with require-sigs left on. Locally built, unsigned paths are
+    # simply not served as trusted and the guest builds those itself.
+    harmonia.cache = {
+      enable = true;
+      settings.bind = "127.0.0.1:5000";
+    };
+
     throttled.enable = false;
     fwupd.enable = true;
     tlp = {
@@ -118,5 +129,5 @@
       };
     };
   };
-  system.stateVersion = "25.11"; #Change might cause damage.
+  system.stateVersion = "25.11"; # Change might cause damage.
 }

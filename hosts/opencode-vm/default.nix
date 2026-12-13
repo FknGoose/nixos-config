@@ -1,4 +1,11 @@
-{ config, lib, pkgs, inputs, self, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  inputs,
+  self,
+  ...
+}:
 
 let
   system = pkgs.stdenv.hostPlatform.system;
@@ -48,12 +55,38 @@ in
     ];
     # Required by microvm's writable-store overlay.
     auto-optimise-store = false;
+
+    # The host runs a Harmonia cache on loopback, reachable through slirp at
+    # 10.0.2.2. It is preferred over cache.nixos.org for paths the host
+    # already has. Signatures stored in the host Nix database are served
+    # with the narinfo, so require-sigs stays on and nothing needs a key.
+    # If the cache is down or restarting, the timeouts fall through to the
+    # upstream substituter instead of hanging.
+    extra-substituters = [
+      "http://10.0.2.2:5000?priority=5"
+    ];
+    extra-trusted-public-keys = [
+      "yukigram-nixos-binary-cache:JY9MpP2ESUmPx3cfIpcSRpBK9HQ1/mzHemsvjv1aiYU="
+      "yukigram-official.cachix.org-1:PmmKVD/46LWDxfPWKol4rvoqvcdLqFq0aTtG/E1gdA8="
+    ];
+    # 10s, not less: this setting applies to every substituter, including
+    # cache.nixos.org over the network. Locally refused connections fail
+    # immediately anyway, so a short timeout buys nothing.
+    connect-timeout = 10;
+    fallback = true;
   };
 
   microvm = {
     hypervisor = "qemu";
     mem = 4096;
     vcpu = 4;
+
+    # microvm.nix passes `free-page-reporting=on` to the virtio-balloon
+    # device, so the guest reports freed pages and the host can drop them.
+    # Nothing inflates the balloon (there is no controller), which is fine:
+    # free-page reporting works on its own and keeps QEMU's resident set near
+    # the working set instead of the full 4 GiB.
+    balloon = true;
     socket = "/run/user/1000/opencode-vm.sock";
 
     interfaces = [
@@ -98,8 +131,21 @@ in
 
     writableStoreOverlay = "/nix/.rw-store";
 
-    # Sessions and tool output survive VM restarts. The image lives on the
-    # host and is attached as a normal ext4 block device, so SQLite/WAL works.
+    # All images live on the host disk and are sparse: `size` is an upper
+    # bound, only written blocks are allocated. `autoCreate` initialises them
+    # once; changing `size` later does not resize an existing image.
+    #
+    # `opencode-root.img` and `opencode-store.img` share one lifecycle: the
+    # Nix database (/nix/var/nix/db/db.sqlite) lives on the root image while
+    # the overlay upper layer lives on the store image. Always reset the two
+    # together, never one of them alone, or the database and the store
+    # diverge. The read-only erofs lower is rebuilt by the host on every
+    # rebuild; `nix-store --load-db` runs on every boot and registers the new
+    # closure, so newly added paths are not lost, but entries from the old
+    # lower may remain stale until the pair is reset.
+    #
+    # Sessions and tool output survive VM restarts. The image is a normal ext4
+    # block device, so SQLite/WAL works.
     volumes = [
       {
         image = "/home/fkngoose/Opencode/vm-state/opencode-data.img";
@@ -108,17 +154,41 @@ in
         fsType = "ext4";
         autoCreate = true;
       }
+      # Root filesystem. Previously the root was a tmpfs, so every write
+      # (/tmp, /var, caches, repositories cloned into /tmp) consumed guest
+      # RAM. It is now an ext4 image, which also makes the journal persistent.
+      # The image is not mounted by microvm.nix here because "/" is overridden
+      # below; the volume only attaches the disk.
+      {
+        image = "/home/fkngoose/Opencode/vm-state/opencode-root.img";
+        size = 20480;
+        fsType = "ext4";
+        label = "opencode-root";
+        autoCreate = true;
+      }
+      # Writable layer of the /nix/store overlay. Overlayfs needs a real
+      # filesystem for upperdir/workdir, a share does not work.
+      {
+        image = "/home/fkngoose/Opencode/vm-state/opencode-store.img";
+        mountPoint = "/nix/.rw-store";
+        size = 20480;
+        fsType = "ext4";
+        label = "opencode-store";
+        autoCreate = true;
+      }
     ];
 
     # The per-session credentials are read by the host at VM launch time and
     # handed to systemd via fw_cfg, so they never end up in the Nix store.
-    extraArgsScript = toString (pkgs.writeShellScript "opencode-vm-credentials" ''
-      set -euo pipefail
-      runtime_dir="''${XDG_RUNTIME_DIR:-/run/user/1000}"
-      printf '%s\n' \
-        "-fw_cfg name=opt/io.systemd.credentials/OPENCODE_SERVER_PASSWORD,file=$runtime_dir/opencode-vm-password" \
-        "-fw_cfg name=opt/io.systemd.credentials/OPENROUTER_PROXY_TOKEN,file=$runtime_dir/opencode-proxy-token"
-    '');
+    extraArgsScript = toString (
+      pkgs.writeShellScript "opencode-vm-credentials" ''
+        set -euo pipefail
+        runtime_dir="''${XDG_RUNTIME_DIR:-/run/user/1000}"
+        printf '%s\n' \
+          "-fw_cfg name=opt/io.systemd.credentials/OPENCODE_SERVER_PASSWORD,file=$runtime_dir/opencode-vm-password" \
+          "-fw_cfg name=opt/io.systemd.credentials/OPENROUTER_PROXY_TOKEN,file=$runtime_dir/opencode-proxy-token"
+      ''
+    );
   };
 
   # microvm.nix mounts virtiofs shares without the ro flag. virtiofsd already
@@ -126,15 +196,52 @@ in
   # guest from even attempting writes and makes `mount` show the truth.
   fileSystems."/home/fkngoose/Opencode/ro".options = lib.mkAfter [ "ro" ];
 
-  fileSystems."/nix/.rw-store" = {
-    device = "tmpfs";
-    fsType = "tmpfs";
-    options = [
-      "size=4096M"
-      "mode=0755"
-    ];
+  # microvm.nix defaults "/" to tmpfs; override it with the disk image. The
+  # volume is attached by `microvm.volumes` above and identified by label, so
+  # the drive letter order does not matter. `neededForBoot` puts the mount and
+  # the ext4 module into the initrd, which is what `root=fstab` expects.
+  fileSystems."/" = lib.mkForce {
+    device = "/dev/disk/by-label/opencode-root";
+    fsType = "ext4";
     neededForBoot = true;
   };
+  # The store volume must be mounted before stage-1 assembles the overlay;
+  # microvm.nix sets neededForBoot itself because mountPoint equals
+  # writableStoreOverlay, this is only here to make the dependency obvious.
+  fileSystems."/nix/.rw-store".neededForBoot = true;
+
+  # 12 GiB of disk swap was the previous idea; it is unnecessary and would
+  # allocate real blocks on the host immediately. zram covers the first part
+  # of the pressure cheaply, and a small disk swapfile catches the rest.
+  zramSwap.enable = true;
+  swapDevices = [
+    {
+      device = "/swapfile";
+      size = 4096;
+    }
+  ];
+
+  # Kill a build instead of freezing the whole VM: earlyoom fires while there
+  # is still memory left, prefers build tools and never picks the server.
+  # --prefer/--avoid match the process name (comm). The patterns are anchored
+  # so `nix` does not also catch `nix-daemon`.
+  # The swap threshold is deliberately high: swap here is only ~2 GiB zram
+  # plus a 4 GiB file, so waiting for the default 10% would already be late.
+  services.earlyoom = {
+    enable = true;
+    freeMemThreshold = 10;
+    freeSwapThreshold = 50;
+    extraArgs = [
+      "--avoid"
+      "^opencode$"
+      "--prefer"
+      "^(nix|cc1|cc1plus|rustc|node)$"
+    ];
+  };
+
+  # The journal is now on the persistent root image; keep it from growing.
+  services.journald.settings.Journal.SystemMaxUse = "512M";
+  boot.tmp.cleanOnBoot = true;
 
   networking = {
     useDHCP = true;
@@ -150,6 +257,7 @@ in
         iptables -F OPENCODE_EGRESS
         iptables -A OPENCODE_EGRESS -o lo -j RETURN
         iptables -A OPENCODE_EGRESS -d 10.0.2.2 -p tcp --dport 18080 -j RETURN
+        iptables -A OPENCODE_EGRESS -d 10.0.2.2 -p tcp --dport 5000 -j RETURN
         iptables -A OPENCODE_EGRESS -d 10.0.2.3 -p udp --dport 53 -j RETURN
         iptables -A OPENCODE_EGRESS -d 10.0.2.3 -p tcp --dport 53 -j RETURN
         iptables -A OPENCODE_EGRESS -d 10.0.2.2 -p udp --dport 67:68 -j RETURN
@@ -204,13 +312,26 @@ in
 
     ## Resources
 
-    - 4 vCPU, 4096 MiB RAM.
-    - The root filesystem and the nix writable store are tmpfs. Anything
-      written outside the paths listed under "Persistence" is lost when the
-      VM restarts.
+    - 4 vCPU, 4096 MiB RAM, a zram swap and a small disk swap.
+    - `/` is an ext4 image on the host disk, not a tmpfs, so `/tmp`, `/var`
+      and build caches no longer consume RAM. The journal is on this image
+      and survives restarts.
+    - `/nix/store` is an overlay over the VM's own read-only erofs store
+      image plus a persistent ext4 upper layer (`opencode-store.img`).
+      Packages installed or built in the VM survive VM restarts.
+    - A local HTTP binary cache on the host is configured as the preferred
+      substituter at `http://10.0.2.2:5000`. It speeds up fetching packages
+      the host already has; if it is unavailable, Nix falls back to
+      cache.nixos.org.
+    - Never run `nix-collect-garbage`. It can whiteout paths that the
+      read-only store image provides and break the running system.
 
     ## Persistence
 
+    - The root filesystem is a disk image on the host and survives restarts,
+      but it is disposable: treat only the paths below as deliverables. The
+      root and store images must be reset as a pair (the Nix database lives
+      on the root image, the store overlay on the other), never one alone.
     - `/home/fkngoose/.local/share/opencode` is a 2 GiB ext4 volume mounted
       from the host. Sessions, logs and shell snapshots survive restarts.
     - `/home/fkngoose/Opencode/ro` is a live, read-only view of host
@@ -219,6 +340,8 @@ in
     - `/home/fkngoose/Opencode/handoff` is a writable 9p share of the host's
       `~/Opencode/handoff`. It is the same absolute path on both sides and is
       the persistent hand-off folder for artifacts, not scratch space.
+    - `journalctl --list-boots` includes previous boots, which is useful
+      when the VM died.
 
     ## Deliverables
 
@@ -266,8 +389,8 @@ in
     - Public internet is reachable. The LAN, the host loopback and private
       ranges (10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, 100.64/10) are
       dropped by iptables.
-    - Allowed exceptions: the OpenRouter proxy at 10.0.2.2:18080 and DNS at
-      10.0.2.3.
+    - Allowed exceptions: the OpenRouter proxy at 10.0.2.2:18080, the host
+      Nix binary cache at 10.0.2.2:5000, and DNS at 10.0.2.3.
 
     ## Privileges
 
