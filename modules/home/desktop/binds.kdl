@@ -3,7 +3,7 @@ binds {
     Mod+Shift+Slash hotkey-overlay-title="Show Hotkey Help" { show-hotkey-overlay; }
     Mod+Q           hotkey-overlay-title="Close Active Window" { close-window; }
     Mod+Shift+Q     hotkey-overlay-title="Quit Niri" { quit skip-confirmation=true; }
-    Mod+Ctrl+Q      hotkey-overlay-title="Lock Screen" { spawn "sh" "-c" "rbw lock; swaylock"; }
+    Mod+Ctrl+Q      hotkey-overlay-title="Lock Screen" { spawn "sh" "-c" "voice-input cancel >/dev/null 2>&1 || true; rbw lock; swaylock"; }
     Mod+Alt+Q       hotkey-overlay-title="Suspend System" { spawn "systemctl" "suspend"; }
 
     Mod+Return      hotkey-overlay-title="Terminal (Kitty)" { spawn "kitty"; }
@@ -12,6 +12,9 @@ binds {
     Mod+P           hotkey-overlay-title="Bitwarden Passwords (Auto-type)" { spawn "rofi-rbw"; }
     Mod+Shift+P     hotkey-overlay-title="Bitwarden Passwords (Copy)" { spawn "rofi-rbw" "--action" "copy"; }
     Mod+D      hotkey-overlay-title="System Menu" { spawn "sysmenu"; }
+    Mod+S      repeat=false cooldown-ms=300 hotkey-overlay-title="Toggle Voice Input / Send" { spawn "voice-input" "toggle"; }
+    Mod+Shift+S repeat=false cooldown-ms=300 hotkey-overlay-title="Copy Voice Input to Clipboard" { spawn "voice-input" "copy"; }
+    Mod+Ctrl+S repeat=false cooldown-ms=300 hotkey-overlay-title="Cancel Voice Input" { spawn "voice-input" "cancel"; }
 
     XF86AudioRaiseVolume  allow-when-locked=true hotkey-overlay-title="Volume Up" { spawn "swayosd-client" "--output-volume" "raise"; }
     XF86AudioLowerVolume  allow-when-locked=true hotkey-overlay-title="Volume Down" { spawn "swayosd-client" "--output-volume" "lower"; }

@@ -7,6 +7,15 @@
       #custom-recorder {
         color: #${config.lib.stylix.colors.base08};
       }
+      #custom-voice.recording {
+        color: #${config.lib.stylix.colors.base08};
+      }
+      #custom-voice.processing {
+        color: #${config.lib.stylix.colors.base0A};
+      }
+      #custom-voice.preview {
+        color: #${config.lib.stylix.colors.base0B};
+      }
     '';
     settings = {
       mainBar = {
@@ -24,6 +33,7 @@
           "pulseaudio"
           "battery"
           "custom/recorder"
+          "custom/voice"
         ];
         "niri/workspaces" = {
           format = "{index}";
@@ -44,6 +54,15 @@
           signal = 8;
           hide-empty-text = true;
           on-click = "screen-record-toggle";
+        };
+        "custom/voice" = {
+          exec = "voice-input waybar";
+          interval = "once";
+          signal = 9;
+          hide-empty-text = true;
+          return-type = "json";
+          on-click = "voice-input toggle";
+          on-click-right = "voice-input cancel";
         };
         pulseaudio = {
           format = "{icon} {volume}%";

@@ -164,6 +164,7 @@ in
   imports = [
     ./waybar.nix
     ./sysmenu.nix
+    ./voice-input.nix
   ];
 
   home.packages = [
@@ -276,8 +277,8 @@ in
     swayidle = {
       enable = true;
       events = {
-        before-sleep = "${pkgs.rbw}/bin/rbw lock; ${pkgs.swaylock-effects}/bin/swaylock -f";
-        lock = "${pkgs.rbw}/bin/rbw lock; ${pkgs.swaylock-effects}/bin/swaylock -f";
+        before-sleep = "${local.voice-input}/bin/voice-input cancel >/dev/null 2>&1 || true; ${pkgs.rbw}/bin/rbw lock; ${pkgs.swaylock-effects}/bin/swaylock -f";
+        lock = "${local.voice-input}/bin/voice-input cancel >/dev/null 2>&1 || true; ${pkgs.rbw}/bin/rbw lock; ${pkgs.swaylock-effects}/bin/swaylock -f";
       };
       timeouts = [
         {
@@ -291,7 +292,7 @@ in
         {
           # 10 minutes idle: real lock (wallpaper + clock, no grace window).
           timeout = 600;
-          command = "${pkgs.rbw}/bin/rbw lock; ${pkgs.swaylock-effects}/bin/swaylock -f";
+          command = "${local.voice-input}/bin/voice-input cancel >/dev/null 2>&1 || true; ${pkgs.rbw}/bin/rbw lock; ${pkgs.swaylock-effects}/bin/swaylock -f";
         }
         {
           timeout = 900;
@@ -299,7 +300,7 @@ in
         }
         {
           timeout = 1200;
-          command = "systemctl suspend";
+          command = "${local.voice-input}/bin/voice-input cancel >/dev/null 2>&1 || true; systemctl suspend";
         }
       ];
     };
